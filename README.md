@@ -48,7 +48,7 @@ Glutless es una aplicación web progresiva (PWA) pensada para personas celíacas
 ## Cómo funciona
 
 ```
-GPS o dirección ──► ¿zona consultada en las últimas 12 h? ──sí──► datos guardados
+GPS o dirección ──► ¿zona cubierta por una búsqueda de los últimos 7 días? ──sí──► datos guardados
                                     │ no
                                     ▼
              10 búsquedas en Google Places  +  consulta a OpenStreetMap   (en paralelo)
@@ -148,16 +148,23 @@ Constantes principales al inicio de `app.js`:
 | --- | --- | --- |
 | `QUERIES` | 10 búsquedas | Términos que se envían a Google en cada zona. |
 | `MONTHLY_LIMIT` | `900` | Tope mensual de consultas de búsqueda por dispositivo. |
-| `CACHE_MS` | 12 horas | Tiempo durante el que se reutiliza una zona ya consultada. |
+| `CACHE_MS` | 7 días | Tiempo durante el que se reutiliza una zona ya consultada. |
+| `MAX_ZONES` | `8` | Zonas guardadas como máximo en el dispositivo. |
+| `QUOTA_WARN` | `0.8` | A partir de qué parte del tope se avisa al usuario. |
 | `FIELDS` | — | Campos solicitados a Places API; determinan el coste de cada consulta. |
 
 ## Costes y límites de uso
 
 Cada zona nueva consume 10 consultas de Text Search. Google ofrece un uso gratuito mensual por tipo de consulta (consulta la [tabla de precios](https://developers.google.com/maps/billing-and-pricing/pricing) vigente). Para no superarlo, la aplicación:
 
-- detiene las consultas a Google al llegar a `MONTHLY_LIMIT` y muestra solo resultados de OpenStreetMap hasta el día 1;
-- reutiliza durante 12 horas los resultados de cada zona;
-- muestra el consumo del mes en **Ajustes**.
+- **reutiliza zonas durante 7 días**: una búsqueda guardada sirve para cualquier posición cuyo radio quepa en el de la búsqueda original (con un margen del 25 %), así que reabrir la app, moverse unos cientos de metros o reducir el radio no genera consultas;
+- solo vuelve a consultar una zona guardada si el usuario pulsa **Actualizar**, previa confirmación;
+- guarda las direcciones ya buscadas para no volver a geocodificarlas;
+- reutiliza un único mapa para todas las fichas;
+- no solicita los campos `reviews` ni `photos`, que encarecen cada consulta;
+- **avisa al llegar al 80 % del tope** con las búsquedas de zona que quedan;
+- detiene las consultas a Google al llegar a `MONTHLY_LIMIT` y usa solo zonas guardadas y OpenStreetMap hasta el día 1;
+- muestra el consumo del mes y las zonas guardadas en **Ajustes**.
 
 El contador es local a cada dispositivo. Si varias personas usan la misma clave, configura además una alerta de presupuesto en Google Cloud.
 

@@ -7,8 +7,12 @@
 
 /* ================== Configuración ================== */
 const LS_CFG = 'sgc_cfg_v1';
-const LS_CACHE = 'sgc_cache_v1_';
-const CACHE_MS = 12 * 60 * 60 * 1000;      // 12 h: repetir una zona no gasta consultas
+const LS_CACHE = 'sgc_cache_v1_';          // formato antiguo (se borra al limpiar)
+const LS_ZONES = 'sgc_zones_v2';           // zonas ya buscadas
+const LS_GEO = 'sgc_geo_v1';               // direcciones ya convertidas en coordenadas
+const CACHE_MS = 7 * 24 * 60 * 60 * 1000;  // 7 días: los sitios no cambian tan rápido; el horario se recalcula siempre
+const MAX_ZONES = 8;                       // zonas guardadas como máximo (el almacenamiento del navegador es limitado)
+const QUOTA_WARN = 0.8;                    // avisar al gastar el 80 % del tope mensual
 const QUERIES = [                          // 10 búsquedas por zona para no dejarse sitios
   'restaurante sin gluten',
   'apto para celíacos',
@@ -25,8 +29,10 @@ const QUERIES = [                          // 10 búsquedas por zona para no dej
 const LS_USAGE = 'sgc_usage_v1';
 const MONTHLY_LIMIT = 900;
 const FIELDS = ['id','displayName','formattedAddress','location','rating','userRatingCount',
-  'reviews','googleMapsURI','websiteURI','nationalPhoneNumber','regularOpeningHours',
-  'utcOffsetMinutes','photos','primaryTypeDisplayName','priceLevel','businessStatus'];
+  'googleMapsURI','websiteURI','nationalPhoneNumber','regularOpeningHours',
+  'utcOffsetMinutes','primaryTypeDisplayName','priceLevel','businessStatus'];
+// 'reviews' y 'photos' no se piden: con facturación europea llegan vacíos y encarecen cada consulta
+// (Google cobra la tarifa "Atmosphere"). Las fotos y reseñas se ven en la ficha con Places UI Kit.
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
 
 const state = {
@@ -43,7 +49,9 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ls = {
   get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
-  clearCache(){ try { Object.keys(localStorage).filter(k => k.startsWith(LS_CACHE)).forEach(k => localStorage.removeItem(k)); } catch {} },
+  clearCache(){ try { Object.keys(localStorage).filter(k => k.startsWith(LS_CACHE) || k === LS_ZONES || k === LS_GEO).forEach(k => localStorage.removeItem(k)); } catch {} },
+  // Igual que set, pero dice si se pudo guardar (falla si el almacenamiento está lleno)
+  trySet(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
 };
 
 /* ================== Contador de uso ================== */
@@ -54,6 +62,31 @@ function usage() {
 }
 function addUsage(n) { const u = usage(); u.n += n; ls.set(LS_USAGE, u); }
 const usageLeft = () => MONTHLY_LIMIT - usage().n;
+
+/* ================== Caché de zonas ================== */
+// Una búsqueda guardada sirve para cualquier punto cuyo círculo quepa (casi) dentro del círculo buscado.
+// Así, que el GPS se mueva unos metros, o que reduzcas el radio, no gasta consultas nuevas.
+function findZone(pos, R) {
+  const now = Date.now(); let best = null;
+  for (const z of ls.get(LS_ZONES) || []) {
+    if (now - z.t > CACHE_MS) continue;
+    const fits = haversine(pos, z) + R <= z.r + Math.max(300, 0.25 * R);
+    if (fits && (!best || z.t > best.t)) best = z;
+  }
+  return best;
+}
+function saveZone(pos, R, places) {
+  const now = Date.now();
+  let zones = (ls.get(LS_ZONES) || []).filter(z => now - z.t < CACHE_MS && !(haversine(z, pos) < 100 && z.r <= R));
+  zones.unshift({ lat: pos.lat, lng: pos.lng, r: R, t: now, places });
+  zones = zones.slice(0, MAX_ZONES);
+  while (zones.length && !ls.trySet(LS_ZONES, zones)) zones.pop();   // si no cabe, se descartan las más antiguas
+}
+const zoneCount = () => (ls.get(LS_ZONES) || []).filter(z => Date.now() - z.t < CACHE_MS).length;
+const ago = t => {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} día${m >= 2880 ? 's' : ''}`;
+};
 
 /* ================== Análisis de reseñas ================== */
 // Señales positivas y negativas sobre seguridad para celíacos (texto normalizado, sin tildes)
@@ -304,11 +337,13 @@ async function search() {
   if (state.busy) { state.pending = true; return; }
   state.busy = true;
   const { lat, lng } = state.pos, R = state.radius;
-  const ck = `${LS_CACHE}${lat.toFixed(3)},${lng.toFixed(3)},${R}`;
+  const force = state.forceRefresh; state.forceRefresh = false;
   showLoading();
   try {
-    let places, cached = ls.get(ck);
-    if (cached && Date.now() - cached.t < CACHE_MS) places = cached.places;
+    let places;
+    const zone = force ? null : findZone(state.pos, R);
+    state.cachedAt = zone ? zone.t : null;
+    if (zone) places = zone.places;
     else {
       if (usageLeft() < QUERIES.length) {
         // Tope alcanzado: no se llama a Google, solo OpenStreetMap (gratis)
@@ -318,7 +353,7 @@ async function search() {
         state.limitHit = false;
         const [g, o] = await Promise.all([googleSearch({ lat, lng }, R), osmSearch({ lat, lng }, R)]);
         places = mergeOsm(g, o);
-        ls.set(ck, { t: Date.now(), places });
+        saveZone(state.pos, R, places);
       }
     }
     places = places.map(p => ({ ...p, reviews: p.reviews.map(r => ({ ...r })) }));
@@ -340,6 +375,30 @@ async function search() {
     state.busy = false;
     if (state.pending) { state.pending = false; search(); }
   }
+}
+
+// Fuerza una búsqueda nueva de la zona actual (gasta consultas), avisando antes
+function refreshZone() {
+  const left = Math.floor(usageLeft() / QUERIES.length);
+  if (left <= 0) { $('#status').textContent = 'Has llegado al límite gratuito de este mes: no se puede actualizar hasta el día 1.'; return; }
+  const box = $('#quotaNote');
+  box.hidden = false; box.className = 'quota-note';
+  box.innerHTML = `<b>¿Actualizar esta zona?</b> Gasta ${QUERIES.length} consultas (te quedan ${left} búsquedas de zona este mes).
+    <span class="q-actions"><button type="button" class="btn small primary" id="qYes">Actualizar</button><button type="button" class="btn small ghost" id="qNo">Cancelar</button></span>`;
+  $('#qYes').addEventListener('click', () => { box.hidden = true; state.forceRefresh = true; search(); });
+  $('#qNo').addEventListener('click', () => updateQuotaNote());
+}
+
+// Aviso cuando se acerca el máximo gratuito del mes
+function updateQuotaNote() {
+  const box = $('#quotaNote'); if (!box) return;
+  const used = usage().n, left = Math.max(0, Math.floor((MONTHLY_LIMIT - used) / QUERIES.length));
+  if (used < MONTHLY_LIMIT * QUOTA_WARN) { box.hidden = true; return; }
+  box.hidden = false;
+  box.className = 'quota-note' + (left <= 5 ? ' danger' : '');
+  box.innerHTML = left > 0
+    ? `<b>Te acercas al límite gratuito.</b> Llevas ${used} de ${MONTHLY_LIMIT} consultas este mes: te quedan <b>${left} búsqueda${left === 1 ? '' : 's'} de zona nueva${left === 1 ? '' : 's'}</b>. Las zonas ya guardadas no gastan. Se reinicia el día 1.`
+    : `<b>Límite gratuito alcanzado.</b> Hasta el día 1 solo se usan las zonas guardadas y OpenStreetMap, sin coste.`;
 }
 
 function showLoading() {
@@ -458,6 +517,14 @@ function render() {
     ? `${items.length} sitio${items.length === 1 ? '' : 's'} a menos de ${fmtDist(state.radius)}${items.length !== total ? ` (de ${total})` : ''} · datos de Google Maps y OpenStreetMap`
     : '';
   if (state.limitHit) $('#status').textContent = `Has llegado al límite gratuito de este mes (${MONTHLY_LIMIT} consultas a Google). Hasta el día 1 solo se muestran sitios de OpenStreetMap. ` + $('#status').textContent;
+  if (total && state.cachedAt) {
+    const more = document.createElement('span');
+    more.className = 'cache-info';
+    more.innerHTML = ` · Guardado ${esc(ago(state.cachedAt))}, sin gastar consultas. <button type="button" class="link-btn" id="btnRefresh">Actualizar</button>`;
+    $('#status').appendChild(more);
+    $('#btnRefresh').addEventListener('click', refreshZone);
+  }
+  updateQuotaNote();
   if (!items.length) {
     $('#list').innerHTML = `<li class="empty"><b>${total ? 'Ningún sitio con estos filtros' : 'No hemos encontrado sitios cerca'}</b>${total ? 'Prueba a quitar algún filtro.' : 'Amplía el radio de búsqueda o busca otra zona.'}</li>`;
   } else {
@@ -546,7 +613,7 @@ function openDetail(p) {
     <p class="attr">Fuentes: ${esc(p.src.join(' + '))}</p>
 
     <h3 class="sec">Dónde está</h3>
-    <div class="d-map" id="dMap"></div>
+    <div class="d-map" id="dMapSlot"></div>
     <dl class="info" style="margin-top:12px">
       ${p.address ? `<div><span class="k">Dirección</span><span>${esc(p.address)}</span></div>` : ''}
       ${p.hours.length ? `<div><span class="k">Horario</span><ul class="hours">${p.hours.map(h => `<li>${esc(h)}</li>`).join('')}</ul></div>` : ''}
@@ -575,10 +642,17 @@ function openDetail(p) {
     if (!state.lib) return;
     const { Map, AdvancedMarkerElement } = state.lib;
     const pos = { lat: p.lat, lng: p.lng };
-    state.dMap = new Map($('#dMap'), { center: pos, zoom: 16, mapId: state.cfg.mapId || 'DEMO_MAP_ID', disableDefaultUI: true, gestureHandling: 'cooperative', clickableIcons: false });
-    new AdvancedMarkerElement({ map: state.dMap, position: pos, content: pinEl(p, String(p.trust)) });
+    // Un solo mapa para todas las fichas: cada mapa nuevo cuenta como una carga en Google
+    if (!state.dMapEl) {
+      state.dMapEl = document.createElement('div'); state.dMapEl.className = 'd-map-inner';
+      state.dMap = new Map(state.dMapEl, { center: pos, zoom: 16, mapId: state.cfg.mapId || 'DEMO_MAP_ID', disableDefaultUI: true, gestureHandling: 'cooperative', clickableIcons: false });
+    }
+    $('#dMapSlot')?.appendChild(state.dMapEl);
+    state.dMap.setCenter(pos); state.dMap.setZoom(16);
+    (state.dMarkers || []).forEach(m => m.map = null);
     const me = document.createElement('div'); me.className = 'me';
-    if (state.pos) new AdvancedMarkerElement({ map: state.dMap, position: state.pos, content: me, title: 'Tú' });
+    state.dMarkers = [new AdvancedMarkerElement({ map: state.dMap, position: pos, content: pinEl(p, String(p.trust)) })];
+    if (state.pos) state.dMarkers.push(new AdvancedMarkerElement({ map: state.dMap, position: state.pos, content: me, title: 'Tú' }));
   });
 }
 // Fotos, valoración y reseñas de Google mediante Places UI Kit (lo que Google permite mostrar en Europa)
@@ -600,7 +674,7 @@ function mountGoogleDetails(placeId) {
 
 function closeDetail() {
   $('#sheet').hidden = true; document.body.style.overflow = '';
-  $('#detail').innerHTML = ''; state.dMap = null; state.detailP = null;
+  $('#detail').innerHTML = ''; state.detailP = null;   // el mapa de la ficha se conserva para reutilizarlo
 }
 
 /* ================== Ubicación ================== */
@@ -683,18 +757,25 @@ async function geocode(text) {
   if (!state.lib) return;
   locToken++;   // anula cualquier ubicación GPS pendiente
   $('#status').textContent = 'Buscando la zona…';
+  const gkey = norm(text).trim();
+  const geo = ls.get(LS_GEO) || {};
+  if (geo[gkey]) { const g = geo[gkey]; setPos({ lat: g.lat, lng: g.lng }, g.label); return; }   // ya buscada antes: gratis
   try {
     const { places } = await textSearch({ textQuery: text, fields: ['location', 'displayName', 'formattedAddress'], maxResultCount: 1, language: 'es' });
     const pl = places?.[0];
     if (!pl) { $('#status').textContent = 'No encontramos esa zona. Prueba con otra dirección o ciudad.'; return; }
-    setPos({ lat: pl.location.lat(), lng: pl.location.lng() }, pl.formattedAddress || pl.displayName || text);
+    const label = pl.formattedAddress || pl.displayName || text;
+    geo[gkey] = { lat: pl.location.lat(), lng: pl.location.lng(), label };
+    const keys = Object.keys(geo); if (keys.length > 40) delete geo[keys[0]];
+    ls.set(LS_GEO, geo);
+    setPos({ lat: geo[gkey].lat, lng: geo[gkey].lng }, label);
   } catch (e) { $('#status').textContent = 'No se pudo buscar esa zona.'; console.error(e); }
 }
 
 /* ================== Ajustes ================== */
 function showSetup(msg = '') {
   const u = usage();
-  $('#usageInfo').textContent = `Este mes: ${u.n} de ${MONTHLY_LIMIT} consultas a Google (${Math.floor(Math.max(0, MONTHLY_LIMIT - u.n) / QUERIES.length)} búsquedas de zona disponibles). Se reinicia el día 1.`;
+  $('#usageInfo').textContent = `Este mes: ${u.n} de ${MONTHLY_LIMIT} consultas a Google (${Math.floor(Math.max(0, MONTHLY_LIMIT - u.n) / QUERIES.length)} búsquedas de zona nuevas disponibles). Se reinicia el día 1. Zonas guardadas: ${zoneCount()} (se reutilizan 7 días sin gastar).`;
   $('#keyInput').value = state.cfg.key || '';
   $('#mapIdInput').value = state.cfg.mapId || '';
   $('#setupMsg').textContent = msg;
@@ -772,7 +853,7 @@ function bind() {
       $('#openSetup').addEventListener('click', () => showSetup());
     }
   });
-  $('#btnClearCache').addEventListener('click', () => { ls.clearCache(); $('#setupMsg').textContent = 'Caché borrada.'; });
+  $('#btnClearCache').addEventListener('click', () => { ls.clearCache(); $('#setupMsg').textContent = 'Zonas guardadas borradas. La próxima búsqueda gastará consultas.'; });
   $('#btnSaveKey').addEventListener('click', () => {
     const key = $('#keyInput').value.trim(), mapId = $('#mapIdInput').value.trim();
     if (!/^AIza[\w-]{20,}$/.test(key)) { $('#setupMsg').textContent = 'Esa clave no parece válida (empieza por "AIza").'; return; }
