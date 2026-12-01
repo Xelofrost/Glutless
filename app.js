@@ -367,6 +367,7 @@ const ICON = {
   web: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
   phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.2-9.4C1.6 7.6 3.9 4 7.4 4c2 0 3.6 1.1 4.6 2.7C13 5.1 14.6 4 16.6 4c3.5 0 5.8 3.6 4.6 7.1-1.7 4.8-9.2 9.4-9.2 9.4Z" fill="var(--heart-fill,none)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   plate: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
 };
 
@@ -556,8 +557,12 @@ function openDetail(p) {
       ${rel.length ? rel.map(reviewHtml).join('') : '<p class="attr" style="font-size:14px">Ninguna de las reseñas que ofrece Google menciona el gluten. Pregunta en el local antes de pedir.</p>'}
       ${other.length ? `<h3 class="sec">Otras opiniones sobre el sitio</h3>${other.map(reviewHtml).join('')}` : ''}
       <p class="attr">Reseñas de Google Maps (Google entrega hasta 5 por sitio).</p>` : ''}
-    ${p.gid ? `<h3 class="sec">Fotos y opiniones en Google</h3><div id="gDetails" class="g-details"></div>` : ''}
-    <a class="more-link" href="${esc(mapsLink(p))}" target="_blank" rel="noopener">Ver todas las reseñas en Google Maps →</a>
+    ${p.gid ? `<h3 class="sec">Fotos y opiniones en Google</h3>
+      <div class="gluten-reviews">
+        <a class="btn primary" href="${esc(mapsLink(p))}" target="_blank" rel="noopener" data-gluten-reviews>${ICON.search} Ver qué dicen del gluten</a>
+        <p>Se abre en Google Maps. Ve a <b>Opiniones</b>, toca la <b>lupa</b> y escribe <b>gluten</b>: verás solo las reseñas que hablan de ello. Al pulsar el botón, la palabra se copia para que solo tengas que pegarla.</p>
+      </div>
+      <div id="gDetails" class="g-details"></div>` : ''}
     <a class="more-link" href="https://www.google.com/search?q=${webQ}" target="_blank" rel="noopener">Buscar más opiniones de celíacos en internet →</a>
     ${p.photoAttr ? `<p class="attr">Foto: ${esc(p.photoAttr)} · Google Maps</p>` : ''}
   `;
@@ -689,6 +694,10 @@ function bind() {
 
   $('#sheet').addEventListener('click', e => {
     if (e.target.closest('[data-close]')) { closeDetail(); return; }
+    if (e.target.closest('[data-gluten-reviews]')) {
+      try { navigator.clipboard?.writeText('gluten').catch(() => {}); } catch {}
+      return;   // el enlace sigue su curso y abre Google Maps
+    }
     const b = e.target.closest('[data-fav]');
     if (b && state.detailP) {
       const on = toggleFav(state.detailP);
