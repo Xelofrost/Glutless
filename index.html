@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glutless</title>
+<meta name="description" content="Encuentra los sitios más cercanos y fiables para comer si eres celíaco.">
+<meta name="theme-color" content="#1f7a5a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Glutless">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="24" cy="24" r="22" fill="var(--brand)"/>
+      <g fill="var(--wheat)">
+        <ellipse cx="24" cy="12.5" rx="3" ry="4.6"/>
+        <ellipse cx="19.2" cy="18" rx="2.8" ry="4.2" transform="rotate(-35 19.2 18)"/>
+        <ellipse cx="28.8" cy="18" rx="2.8" ry="4.2" transform="rotate(35 28.8 18)"/>
+        <ellipse cx="19.2" cy="25" rx="2.8" ry="4.2" transform="rotate(-35 19.2 25)"/>
+        <ellipse cx="28.8" cy="25" rx="2.8" ry="4.2" transform="rotate(35 28.8 25)"/>
+      </g>
+      <path d="M24 16v22" stroke="var(--wheat)" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M11 37 37 11" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+    </svg>
+    <div class="brand-txt">
+      <b>Glutless</b>
+      <button id="locLabel" class="loc-label" type="button">Buscando tu ubicación…</button>
+    </div>
+  </div>
+  <div class="top-actions">
+  <button id="btnInstall" class="btn small primary install-btn" type="button" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    Instalar
+  </button>
+  <button id="btnSettings" class="icon-btn" type="button" aria-label="Ajustes">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+  </button>
+  </div>
+</header>
+
+<section class="controls">
+  <form id="locForm" class="search" autocomplete="off">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <input id="locInput" type="search" placeholder="Buscar en otra zona o dirección…" aria-label="Buscar zona">
+    <button id="btnLocate" type="button" class="locate" aria-label="Usar mi ubicación">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </form>
+
+  <div class="row scroll filters-row" id="radiusChips" role="group" aria-label="Distancia máxima">
+    <span class="row-label">Radio</span>
+    <button class="chip" data-r="1000">1 km</button>
+    <button class="chip" data-r="2000">2 km</button>
+    <button class="chip on" data-r="5000">5 km</button>
+    <button class="chip" data-r="10000">10 km</button>
+    <button class="chip" data-r="25000">25 km</button>
+  </div>
+
+  <div class="row scroll filters-row" role="group" aria-label="Filtros">
+    <button class="chip toggle" id="fDedicated" aria-pressed="false">100% sin gluten</button>
+    <button class="chip toggle" id="fOpen" aria-pressed="false">Abierto ahora</button>
+    <button class="chip toggle" id="fReliable" aria-pressed="false">Solo fiables</button>
+    <label class="sort">
+      <span>Orden</span>
+      <select id="sortSel">
+        <option value="score">Recomendado</option>
+        <option value="trust">Fiabilidad</option>
+        <option value="quality">Calidad</option>
+        <option value="distance">Distancia</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="seg" role="tablist">
+    <button role="tab" id="tabList" class="on" aria-selected="true">Lista</button>
+    <button role="tab" id="tabMap" aria-selected="false">Mapa</button>
+    <button role="tab" id="tabFav" aria-selected="false">Favoritos</button>
+  </div>
+</section>
+
+<main>
+  <div id="installBanner" class="install-banner" hidden>
+    <img src="icon-192.png" alt="" width="48" height="48">
+    <div><b>Instálala en tu móvil</b><span>Ábrela como una app, con su icono y a pantalla completa.</span></div>
+    <button id="bannerInstall" class="btn small primary" type="button">Instalar</button>
+    <button id="bannerClose" class="banner-x" type="button" aria-label="Ahora no">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <ol id="list" class="list"></ol>
+  <ol id="favList" class="list" hidden></ol>
+  <div id="mapWrap" class="map-wrap" hidden><div id="map"></div></div>
+  <p class="foot">La puntuación es orientativa: combina reseñas de Google Maps y datos de OpenStreetMap. Confirma siempre con el local tus necesidades antes de pedir.</p>
+</main>
+
+<!-- Detalle del sitio -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-bg" data-close></div>
+  <article class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="dName">
+    <div class="grip" data-close></div>
+    <button class="icon-btn close" data-close aria-label="Cerrar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    </button>
+    <div id="detail"></div>
+  </article>
+</div>
+
+<!-- Instrucciones de instalación (iPhone / navegadores sin instalación automática) -->
+<div id="iosSheet" class="sheet" hidden>
+  <div class="sheet-bg" data-close-ios></div>
+  <article class="sheet-card setup" role="dialog" aria-modal="true" aria-labelledby="iosTitle">
+    <div class="grip" data-close-ios></div>
+    <h2 id="iosTitle">Instalar en tu móvil</h2>
+    <div id="iosSteps"></div>
+    <button class="btn primary" type="button" data-close-ios style="width:100%;margin-top:14px">Entendido</button>
+  </article>
+</div>
+
+<!-- Ajustes / primera configuración -->
+<div id="setup" class="sheet" hidden>
+  <div class="sheet-bg" data-close-setup></div>
+  <article class="sheet-card setup" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+    <h2 id="setupTitle">Conecta Google Maps</h2>
+    <p>La app consulta Google Maps en directo para encontrar sitios y leer sus reseñas. Necesita una clave de API de Google Maps Platform (es gratis empezar).</p>
+    <ol class="steps">
+      <li>Entra en <a href="https://console.cloud.google.com/google/maps-apis/start" target="_blank" rel="noopener">Google Cloud Console</a> y crea un proyecto.</li>
+      <li>Activa <b>Maps JavaScript API</b> y <b>Places API (New)</b>.</li>
+      <li>Crea una clave en <i>Credenciales</i> y restríngela a la web donde publiques la app.</li>
+    </ol>
+    <label class="field">Clave de API de Google Maps
+      <input id="keyInput" type="text" inputmode="text" spellcheck="false" placeholder="AIza…">
+    </label>
+    <label class="field">Map ID (opcional)
+      <input id="mapIdInput" type="text" spellcheck="false" placeholder="DEMO_MAP_ID">
+    </label>
+    <div class="setup-actions">
+      <button id="btnSaveKey" class="btn primary" type="button">Guardar y empezar</button>
+      <button id="btnClearCache" class="btn ghost" type="button">Borrar caché de búsquedas</button>
+    </div>
+    <p id="setupMsg" class="setup-msg" role="alert"></p>
+  </article>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
