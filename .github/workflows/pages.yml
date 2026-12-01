@@ -32,6 +32,13 @@ jobs:
           else
             echo "Sin secreto GOOGLE_MAPS_API_KEY: la app pedirá la clave en el móvil"
           fi
+      # Versiona los archivos para que los móviles reciban cada actualización al momento
+      - name: Versionar archivos
+        run: |
+          V="${GITHUB_SHA::7}"
+          sed -i -E "s/(app\.js|styles\.css|config\.js)\"/\1?v=${V}\"/g" index.html
+          sed -i "s/sgc-shell-v[0-9]*/sgc-shell-${V}/" sw.js
+          grep -n "?v=" index.html
       - name: Quitar archivos que no hacen falta en la web
         run: rm -rf .git .github
       - uses: actions/upload-pages-artifact@v3
