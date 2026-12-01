@@ -105,12 +105,15 @@ function scorePlace(p) {
   if (!p.hits) trust = 4;
 
   const n = norm(p.name);
-  p.dedicated = /sin gluten|gluten.?free|celiac|sense gluten|singluten|glutenfree/.test(n) && !/con y sin|tambien/.test(n);
+  // El nombre solo garantiza "100%" si lo dice expresamente; si solo menciona el gluten, es "especializado"
+  p.dedicated = /100 ?% ?(sin gluten|gluten.?free)|(totalmente|exclusivamente) sin gluten/.test(n);
+  p.specialized = !p.dedicated && /sin gluten|gluten.?free|celiac|sense gluten|singluten|glutenfree/.test(n) && !/con y sin|tambien/.test(n);
 
   if (p.osm === 'only') { trust += 38; p.dedicated = true; reasons.push(['pos', 'OpenStreetMap lo marca como 100% sin gluten']); }
   else if (p.osm === 'yes') { trust += 22; reasons.push(['pos', 'OpenStreetMap indica que tiene opciones sin gluten']); }
   else if (p.osm === 'limited') { trust += 8; reasons.push(['neu', 'OpenStreetMap indica opciones sin gluten limitadas']); }
-  if (p.dedicated && p.osm !== 'only') { trust += 30; reasons.push(['pos', 'Su nombre indica que es un local sin gluten']); }
+  if (p.dedicated && p.osm !== 'only') { trust += 30; reasons.push(['pos', 'Su nombre indica que todo es sin gluten']); }
+  else if (p.specialized) { trust += 22; reasons.push(['pos', 'Su nombre indica que está especializado en sin gluten']); }
 
   let rs = 0, mentions = 0; const posC = {}, negC = {};
   for (const r of p.reviews) {
@@ -126,6 +129,8 @@ function scorePlace(p) {
     reasons.push([rs >= 0 ? 'pos' : 'neg', `${mentions} de ${p.reviews.length} reseñas recientes hablan del gluten o la celiaquía`]);
   } else if (p.reviews.length) {
     reasons.push(['neu', `Ninguna de las ${p.reviews.length} reseñas disponibles menciona el gluten`]);
+  } else if (p.gid) {
+    reasons.push(['neu', 'Google no permite analizar sus reseñas en Europa: puedes leerlas en la ficha']);
   }
   if (posC['100% sin gluten']) p.dedicated = true;
   Object.entries(posC).forEach(([l, c]) => reasons.push(['pos', `${l} (${c} reseña${c > 1 ? 's' : ''})`]));
@@ -295,7 +300,8 @@ function mergeOsm(google, osm) {
 
 /* ================== Búsqueda principal ================== */
 async function search() {
-  if (!state.pos || !state.lib || state.busy) return;
+  if (!state.pos || !state.lib) return;
+  if (state.busy) { state.pending = true; return; }
   state.busy = true;
   const { lat, lng } = state.pos, R = state.radius;
   const ck = `${LS_CACHE}${lat.toFixed(3)},${lng.toFixed(3)},${R}`;
@@ -330,7 +336,10 @@ async function search() {
     $('#status').innerHTML = `<span class="err">No se pudo buscar.</span> ${esc(/PERMISSION|API key|REQUEST_DENIED|not authorized|billing/i.test(msg) ? 'Google ha rechazado la petición: revisa que Places API (New) esté activada y la facturación configurada.' : msg)}<br><button class="btn small" type="button" id="retry">Reintentar</button>`;
     $('#list').innerHTML = '';
     $('#retry')?.addEventListener('click', search);
-  } finally { state.busy = false; }
+  } finally {
+    state.busy = false;
+    if (state.pending) { state.pending = false; search(); }
+  }
 }
 
 function showLoading() {
@@ -342,7 +351,7 @@ function showLoading() {
 function visiblePlaces() {
   const f = state.filters;
   let arr = state.places.filter(p =>
-    (!f.dedicated || p.dedicated) && (!f.open || p.openNow === true) && (!f.reliable || p.trust >= 50));
+    (!f.dedicated || p.dedicated || p.specialized) && (!f.open || p.openNow === true) && (!f.reliable || p.trust >= 50));
   const by = {
     score: (a, b) => b.score - a.score || a.dist - b.dist,
     trust: (a, b) => b.trust - a.trust || b.score - a.score,
@@ -364,6 +373,7 @@ const ICON = {
 function tagsHtml(p, max = 4) {
   const t = [];
   if (p.dedicated) t.push('<span class="tag gold">100% sin gluten</span>');
+  else if (p.specialized) t.push('<span class="tag gold">Especializado sin gluten</span>');
   if (p.osm && p.osm !== 'only') t.push('<span class="tag">Verificado en OSM</span>');
   if (p.mentions) t.push(`<span class="tag">${p.mentions} reseña${p.mentions > 1 ? 's' : ''} celíaca${p.mentions > 1 ? 's' : ''}</span>`);
   p.posTags.filter(x => x !== '100% sin gluten').slice(0, 2).forEach(x => t.push(`<span class="tag">${esc(x)}</span>`));
@@ -478,7 +488,7 @@ function renderMap(items) {
   state.meMarker = new AdvancedMarkerElement({ map: state.map, position: state.pos, content: me, title: 'Tú', zIndex: 999 });
   const bounds = new google.maps.LatLngBounds(state.pos);
   items.forEach((p, i) => {
-    const m = new AdvancedMarkerElement({ map: state.map, position: { lat: p.lat, lng: p.lng }, content: pinEl(p, String(p.trust)), title: p.name, zIndex: 500 - i, gmpClickable: true });
+    const m = new AdvancedMarkerElement({ map: state.map, position: { lat: p.lat, lng: p.lng }, content: pinEl(p, String(p.trust)), zIndex: 500 - i, gmpClickable: true });
     m.addListener('click', () => openDetail(p));
     state.markers.push(m);
     if (i < 15) bounds.extend({ lat: p.lat, lng: p.lng });
@@ -507,7 +517,7 @@ function openDetail(p) {
   const webQ = encodeURIComponent(`"${p.name}" ${p.address.split(',').slice(-3).join(' ')} celiacos sin gluten opiniones`);
   const qualTxt = p.quality == null ? 'Sin datos' : p.quality >= 75 ? 'Excelente' : p.quality >= 55 ? 'Muy buena' : p.quality >= 35 ? 'Buena' : 'Regular';
   $('#detail').innerHTML = `
-    ${p.photo ? `<div class="d-photo" style="background-image:url('${esc(p.photo)}')" role="img" aria-label="Foto de ${esc(p.name)}"></div>` : `<div class="d-photo none">${ICON.plate}</div>`}
+    ${p.photo ? `<div class="d-photo" style="background-image:url('${esc(p.photo)}')" role="img" aria-label="Foto de ${esc(p.name)}"></div>` : ''}
     <h2 class="d-title" id="dName">${esc(p.name)}</h2>
     <div class="d-sub">
       ${p.type ? `<span>${esc(p.type)}</span>` : ''}${Number.isFinite(p.dist) ? `<span>${fmtDist(p.dist)}</span>` : ''}
@@ -540,10 +550,12 @@ function openDetail(p) {
       ${p.hours.length ? `<div><span class="k">Horario</span><ul class="hours">${p.hours.map(h => `<li>${esc(h)}</li>`).join('')}</ul></div>` : ''}
     </dl>
 
-    <h3 class="sec">Lo que dicen sobre el gluten</h3>
-    ${rel.length ? rel.map(reviewHtml).join('') : '<p class="attr" style="font-size:14px">Ninguna de las reseñas que ofrece Google menciona el gluten. Pregunta en el local antes de pedir.</p>'}
-    ${other.length ? `<h3 class="sec">Otras opiniones sobre el sitio</h3>${other.map(reviewHtml).join('')}` : ''}
-    ${p.reviews.length ? '<p class="attr">Reseñas de Google Maps (Google entrega hasta 5 por sitio).</p>' : ''}
+    ${p.reviews.length ? `
+      <h3 class="sec">Lo que dicen sobre el gluten</h3>
+      ${rel.length ? rel.map(reviewHtml).join('') : '<p class="attr" style="font-size:14px">Ninguna de las reseñas que ofrece Google menciona el gluten. Pregunta en el local antes de pedir.</p>'}
+      ${other.length ? `<h3 class="sec">Otras opiniones sobre el sitio</h3>${other.map(reviewHtml).join('')}` : ''}
+      <p class="attr">Reseñas de Google Maps (Google entrega hasta 5 por sitio).</p>` : ''}
+    ${p.gid ? `<h3 class="sec">Fotos y opiniones en Google</h3><div id="gDetails" class="g-details"></div>` : ''}
     <a class="more-link" href="${esc(mapsLink(p))}" target="_blank" rel="noopener">Ver todas las reseñas en Google Maps →</a>
     <a class="more-link" href="https://www.google.com/search?q=${webQ}" target="_blank" rel="noopener">Buscar más opiniones de celíacos en internet →</a>
     ${p.photoAttr ? `<p class="attr">Foto: ${esc(p.photoAttr)} · Google Maps</p>` : ''}
@@ -552,16 +564,34 @@ function openDetail(p) {
   $('#sheet').hidden = false;
   document.body.style.overflow = 'hidden';
   $('#sheet .sheet-card').scrollTop = 0;
+  if (p.gid) mountGoogleDetails(p.gid);
   requestAnimationFrame(() => {
     if (!state.lib) return;
     const { Map, AdvancedMarkerElement } = state.lib;
     const pos = { lat: p.lat, lng: p.lng };
     state.dMap = new Map($('#dMap'), { center: pos, zoom: 16, mapId: state.cfg.mapId || 'DEMO_MAP_ID', disableDefaultUI: true, gestureHandling: 'cooperative', clickableIcons: false });
-    new AdvancedMarkerElement({ map: state.dMap, position: pos, content: pinEl(p, String(p.trust)), title: p.name });
+    new AdvancedMarkerElement({ map: state.dMap, position: pos, content: pinEl(p, String(p.trust)) });
     const me = document.createElement('div'); me.className = 'me';
     if (state.pos) new AdvancedMarkerElement({ map: state.dMap, position: state.pos, content: me, title: 'Tú' });
   });
 }
+// Fotos, valoración y reseñas de Google mediante Places UI Kit (lo que Google permite mostrar en Europa)
+function mountGoogleDetails(placeId) {
+  const box = $('#gDetails'); if (!box) return;
+  if (!customElements.get('gmp-place-details')) { box.innerHTML = '<p class="attr">No se pudieron cargar las opiniones de Google.</p>'; return; }
+  const el = document.createElement('gmp-place-details');
+  const req = document.createElement('gmp-place-details-place-request');
+  req.setAttribute('place', placeId);
+  el.appendChild(req);
+  ['gmp-place-media', 'gmp-place-rating', 'gmp-place-review-summary', 'gmp-place-reviews', 'gmp-place-attribution']
+    .forEach(t => el.appendChild(document.createElement(t)));
+  el.querySelector('gmp-place-media').setAttribute('lightbox-preferred', '');
+  el.addEventListener('gmp-error', () => {
+    box.innerHTML = '<p class="attr" style="font-size:14px">Google no ha devuelto las opiniones de este sitio. Puedes leerlas con el enlace de abajo. Si nunca aparecen, revisa que <b>Places UI Kit</b> esté activado y permitido en la clave.</p>';
+  });
+  box.appendChild(el);
+}
+
 function closeDetail() {
   $('#sheet').hidden = true; document.body.style.overflow = '';
   $('#detail').innerHTML = ''; state.dMap = null; state.detailP = null;
@@ -580,6 +610,7 @@ let locToken = 0;
 function locate() {
   const t = ++locToken;
   $('#locLabel').textContent = 'Buscando tu ubicación…';
+  $('#status').textContent = 'Buscando tu ubicación… (si tarda, escribe una zona arriba)';
   if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación.');
   navigator.geolocation.getCurrentPosition(
     g => { if (t === locToken) setPos({ lat: g.coords.latitude, lng: g.coords.longitude }, 'Cerca de ti · cambiar zona'); },
