@@ -24,7 +24,7 @@ jobs:
       # Inserta la clave desde el secreto del repositorio solo en la versión publicada
       - name: Añadir clave de Google Maps
         env:
-          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY || vars.GOOGLE_MAPS_API_KEY }}
         run: |
           if [ -n "$GOOGLE_MAPS_API_KEY" ]; then
             sed -i "s|googleMapsApiKey: ''|googleMapsApiKey: '${GOOGLE_MAPS_API_KEY}'|" config.js
