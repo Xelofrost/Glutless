@@ -1,84 +1,176 @@
+<div align="center">
+
+<img src="icon-192.png" alt="Logotipo de Glutless" width="96" height="96">
+
 # Glutless
 
-Aplicación para encontrar sitios que sean buenos para celíacos: los más cercanos, ordenados por fiabilidad y calidad.
+**Encuentra los sitios más cercanos y fiables para comer sin gluten.**
 
-App móvil (PWA: se instala desde el navegador como una app) que muestra los sitios más cercanos donde puede comer una persona celíaca, ordenados por **fiabilidad** y **calidad**.
+[![Publicación](https://github.com/Xelofrost/Glutless/actions/workflows/pages.yml/badge.svg)](https://github.com/Xelofrost/Glutless/actions/workflows/pages.yml)
+![PWA](https://img.shields.io/badge/PWA-instalable-1f7a5a)
+![JavaScript](https://img.shields.io/badge/JavaScript-sin_dependencias-f2b33d)
 
-## Qué hace
+[**Abrir la app →**](https://xelofrost.github.io/Glutless/)
 
-- Detecta tu ubicación (o buscas otra zona) y busca en un radio de 1 a 25 km.
-- **Google Maps (Places API New)**: lanza 10 búsquedas distintas por zona (restaurantes, panaderías, pastelerías, pizzerías, hamburgueserías, cafeterías, tapas, menús para celíacos y en inglés) y lee las reseñas de cada sitio.
-- **OpenStreetMap (Overpass)**: cruza con los locales etiquetados `diet:gluten_free=only/yes/limited` (información comunitaria e independiente de Google).
-- Analiza las reseñas buscando señales para celíacos:
-  - A favor: 100% sin gluten, cocina separada, freidora aparte, protocolo, personal informado, sin reacciones, carta sin gluten, certificado FACE / Espiga Barrada…
-  - En contra: contaminación cruzada, reacciones tras comer, pocas opciones, "no garantizan", personal desinformado.
-- Calcula:
-  - **Fiabilidad celíaca (0-100)**: señales de búsquedas + OSM + nombre del local + reseñas.
-  - **Calidad (0-100)**: nota de Google corregida por número de reseñas (media bayesiana).
-  - **Recomendado** = 60 % fiabilidad + 28 % calidad + 12 % cercanía.
-- Lista y mapa, filtros (100% sin gluten, abierto ahora, solo fiables), orden (recomendado, fiabilidad, calidad, distancia).
-- Ficha de cada sitio: foto, puntuaciones explicadas, mapa con su ubicación y la tuya, horario, reseñas que hablan del gluten (resaltadas), resto de opiniones y botones **Localizar en Google Maps**, Cómo llegar, Web y Teléfono.
-- **Favoritos**: corazón en cada local (lista y ficha) para guardar los sitios que has visitado. Pestaña *Favoritos* con la fecha en que los guardaste; se ven aunque estés en otra ciudad. Se guardan en el propio móvil.
-- **Instalable**: botón *Instalar* dentro de la app (Android: instalación con un toque; iPhone: guía paso a paso), icono adaptativo, accesos directos al mantener pulsado el icono (*Mis favoritos*, *Cerca de mí*) y arranque instantáneo sin conexión de la interfaz.
-- Caché de 12 h por zona y tope de 900 consultas a Google al mes por móvil (Google da 1.000 gratis): al llegar, solo muestra OpenStreetMap hasta el día 1. El contador está en Ajustes.
+</div>
 
-## Puesta en marcha (15 min)
+---
 
-### 1. Clave de Google Maps
-1. Entra en https://console.cloud.google.com/ y crea un proyecto.
-2. Activa la facturación (Google da un uso gratuito mensual; revisa los precios vigentes de Places API).
-3. En *APIs y servicios → Biblioteca* activa **Maps JavaScript API**, **Places API (New)** y **Places UI Kit** (este último muestra fotos y reseñas: con facturación en Europa, Places API ya no las devuelve).
-4. En *Credenciales* crea una clave de API y **restríngela**:
-   - Restricción de aplicación: *Sitios web* → añade tu dominio (p. ej. `https://tuusuario.github.io/*`).
-   - Restricción de API: solo Maps JavaScript API, Places API (New) y Places UI Kit.
-5. Recomendado: pon un límite de cuota diaria en Places API para no llevarte sustos.
+Glutless es una aplicación web progresiva (PWA) pensada para personas celíacas. Busca en tiempo real los locales de tu zona en Google Maps y OpenStreetMap, combina las señales de ambas fuentes y los ordena por **fiabilidad para celíacos**, **calidad** y **cercanía**. Se instala en el móvil como una app nativa, sin pasar por ninguna tienda.
 
-### 2. Pon tu clave en `config.js` (recomendado)
-Así nadie tiene que escribirla al instalar la app:
-```js
-window.SGC_CONFIG = { googleMapsApiKey: 'AIza...tu clave...', mapId: '' };
+## Índice
+
+- [Funcionalidades](#funcionalidades)
+- [Cómo funciona](#cómo-funciona)
+- [Tecnología](#tecnología)
+- [Estructura del proyecto](#estructura-del-proyecto)
+- [Puesta en marcha](#puesta-en-marcha)
+- [Desarrollo local](#desarrollo-local)
+- [Configuración](#configuración)
+- [Costes y límites de uso](#costes-y-límites-de-uso)
+- [Privacidad](#privacidad)
+- [Limitaciones conocidas](#limitaciones-conocidas)
+
+## Funcionalidades
+
+| | |
+| --- | --- |
+| **Búsqueda cercana** | Por GPS o escribiendo cualquier dirección, con radio de 1 a 25 km. |
+| **Puntuación de fiabilidad** | De 0 a 100, explicada punto por punto en cada ficha. |
+| **Filtros y orden** | Locales especializados, abiertos ahora o solo fiables; orden recomendado, por fiabilidad, calidad o distancia. |
+| **Ficha del local** | Mapa, dirección, horario, web, teléfono, fotos y reseñas de Google, ruta a pie y botón para localizarlo en Google Maps. |
+| **Reseñas sobre gluten** | Acceso directo para ver en Google Maps solo las opiniones que hablan del gluten. |
+| **Mapa** | Los 40 mejores resultados con su puntuación. |
+| **Favoritos** | Guarda los locales visitados, con fecha, accesibles desde cualquier ciudad. |
+| **App instalable** | Icono propio, pantalla completa, accesos directos y arranque sin conexión. |
+| **Modo claro y oscuro** | Se adapta automáticamente al sistema. |
+
+## Cómo funciona
+
 ```
-Como la clave va en una web pública, la restricción por dominio del paso 1 es imprescindible.
+GPS o dirección ──► ¿zona consultada en las últimas 12 h? ──sí──► datos guardados
+                                    │ no
+                                    ▼
+             10 búsquedas en Google Places  +  consulta a OpenStreetMap   (en paralelo)
+                                    │
+                                    ▼
+          fusión de fuentes ─► filtro por radio ─► puntuación ─► lista, mapa y fichas
+```
 
-### 3. Publicarla (necesita HTTPS para la ubicación y para instalarse)
-**Netlify Drop (2 minutos, sin cuenta técnica):** entra en https://app.netlify.com/drop y arrastra la carpeta `glutless`. Te da una dirección https; el `netlify.toml` incluido ya configura las cabeceras.
+**Fuentes de datos**
 
-**GitHub Pages (se actualiza sola):** sube la carpeta a un repositorio → *Settings → Pages → Source: GitHub Actions*. El flujo `.github/workflows/pages.yml` incluido la publica en cada cambio.
+- **Google Places API (New)**: diez búsquedas temáticas por zona (restaurantes, panaderías, pastelerías, pizzerías, cafeterías, tapas, menús para celíacos…). Un local que aparece en varias búsquedas distintas gana fiabilidad.
+- **OpenStreetMap (Overpass API)**: locales etiquetados por la comunidad con `diet:gluten_free=only|yes|limited`.
+- **Places UI Kit**: fotos, valoración y reseñas de Google en la ficha de cada local.
 
-Después vuelve a Google Cloud y añade esa dirección (p. ej. `https://tu-app.netlify.app/*`) en la restricción de la clave.
+Los resultados de ambas fuentes se emparejan por proximidad (menos de 120 m) y similitud de nombre.
 
-Para probar en el ordenador: `python3 -m http.server 8000` y abre http://localhost:8000 (localhost cuenta como seguro).
+**Puntuación**
 
-### 4. Instalar en el móvil
-Abre la dirección en el móvil y pulsa **Instalar** en el aviso verde de la app:
-- **Android (Chrome, Edge, Samsung Internet):** aparece el diálogo de instalación del sistema; un toque y queda en el cajón de apps.
-- **iPhone (Safari):** la app muestra los pasos: *Compartir → Añadir a pantalla de inicio → Añadir*. En iPhone solo Safari permite instalar.
+| Nota | Cálculo |
+| --- | --- |
+| **Fiabilidad** | Suma de señales: apariciones en las búsquedas, etiqueta de OpenStreetMap, nombre del local («100% sin gluten» o especializado) y, cuando están disponibles, señales extraídas de las reseñas. |
+| **Calidad** | Media bayesiana de la valoración de Google, para no premiar a locales con muy pocas reseñas. |
+| **Recomendado** | 60 % fiabilidad + 28 % calidad + 12 % cercanía. |
 
-Una vez instalada se abre a pantalla completa, con su icono, y mantiene los favoritos.
+Los pesos y umbrales se pueden ajustar en la función `scorePlace` de `app.js`.
 
-### ¿Y en la Play Store?
-Con la app ya publicada, entra en https://www.pwabuilder.com, pega la dirección y genera el paquete Android (TWA) para subirlo a Google Play. Para la App Store hace falta empaquetarla con Xcode (PWABuilder también genera el proyecto).
+## Tecnología
 
-## Archivos
+- **HTML, CSS y JavaScript sin frameworks ni dependencias**: no hay paso de compilación.
+- **Google Maps JavaScript API**: mapas, Places API (New) y Places UI Kit.
+- **Overpass API** de OpenStreetMap.
+- **PWA**: Web App Manifest y Service Worker con estrategia *network first*.
+- **GitHub Pages + GitHub Actions** para el despliegue continuo.
 
-| Archivo | Qué es |
-|---|---|
-| `index.html` | Estructura de la app |
-| `styles.css` | Diseño (claro y oscuro automáticos) |
-| `app.js` | Búsquedas, análisis de reseñas, puntuación, mapa y fichas |
-| `config.js` | Clave de API opcional |
-| `manifest.webmanifest`, `sw.js`, `icon*`, `apple-touch-icon.png` | Lo necesario para instalarla como app |
-| `netlify.toml`, `.github/workflows/pages.yml`, `.nojekyll` | Publicación en Netlify o GitHub Pages |
+## Estructura del proyecto
 
-## Ajustar el algoritmo
-En `app.js`:
-- `QUERIES`: las búsquedas que se lanzan a Google.
-- `POS` / `NEG`: expresiones que suben o bajan la fiabilidad.
-- `scorePlace()`: los pesos de cada fuente y la fórmula final.
+```
+.
+├── index.html               Estructura de la interfaz
+├── styles.css               Estilos, con modo claro y oscuro
+├── app.js                   Lógica: búsqueda, fusión, puntuación, interfaz y favoritos
+├── config.js                Configuración en tiempo de despliegue (clave de API)
+├── sw.js                    Service Worker
+├── manifest.webmanifest     Manifiesto de la PWA
+├── icon*.png, icon.svg      Iconos (normales y maskable)
+├── netlify.toml             Configuración alternativa para Netlify
+└── .github/workflows/
+    └── pages.yml            Despliegue en GitHub Pages
+```
 
-## Límites a tener en cuenta
-- Con facturación en el Espacio Económico Europeo, Places API no devuelve reseñas ni fotos: la fiabilidad se calcula con las búsquedas, el nombre y OpenStreetMap, y las opiniones se muestran con Places UI Kit en la ficha.
-- Las reseñas con fotos o en otros idiomas también se analizan, pero el análisis es por palabras clave: es orientativo.
-- Find Me Gluten Free y el listado de FACE no tienen API pública; la ficha incluye un enlace para buscar más opiniones de celíacos en internet.
-- Los favoritos se guardan en el navegador del móvil: si borras los datos del navegador o desinstalas la app, se pierden, y no se sincronizan entre dispositivos.
-- La puntuación es una ayuda, no una garantía: confirma siempre con el local.
+## Puesta en marcha
+
+### 1. Clave de Google Maps Platform
+
+1. Crea un proyecto en [Google Cloud Console](https://console.cloud.google.com/) y vincula una cuenta de facturación.
+2. Habilita **Maps JavaScript API**, **Places API (New)** y **Places UI Kit**.
+3. Crea una clave de API y restríngela:
+   - **Restricción de aplicaciones**: sitios web → `https://<usuario>.github.io/*`
+   - **Restricción de API**: solo las tres APIs anteriores.
+4. Recomendado: crea una alerta de presupuesto y limita las cuotas por minuto de Places API.
+
+### 2. Despliegue en GitHub Pages
+
+1. Haz un fork o sube el código a un repositorio propio.
+2. En **Settings → Secrets and variables → Actions**, crea el secreto `GOOGLE_MAPS_API_KEY` con tu clave.
+3. En **Settings → Pages → Source**, selecciona **GitHub Actions**.
+4. Cada `push` a `main` publica la app automáticamente.
+
+Durante el despliegue, el flujo de trabajo:
+
+- inyecta la clave en `config.js`, de modo que nunca se guarda en el código fuente;
+- añade la versión del commit a los recursos (`app.js?v=<sha>`) para evitar versiones antiguas en caché;
+- publica únicamente los archivos de la aplicación.
+
+> Si no se define el secreto, la app pedirá la clave al usuario en la primera ejecución y la guardará solo en su dispositivo.
+
+### 3. Instalación en el móvil
+
+- **Android** (Chrome, Edge, Samsung Internet): botón **Instalar** dentro de la propia app.
+- **iPhone** (Safari): **Compartir → Añadir a pantalla de inicio**. La app muestra estos pasos.
+
+## Desarrollo local
+
+```bash
+git clone https://github.com/Xelofrost/Glutless.git
+cd Glutless
+python3 -m http.server 8000
+```
+
+Abre `http://localhost:8000` y añade `http://localhost:8000/*` a los sitios permitidos de tu clave. En `localhost` la geolocalización y el Service Worker funcionan sin https. Puedes escribir la clave en **Ajustes** o, solo en local, en `config.js`. No la subas al repositorio.
+
+## Configuración
+
+Constantes principales al inicio de `app.js`:
+
+| Constante | Valor | Descripción |
+| --- | --- | --- |
+| `QUERIES` | 10 búsquedas | Términos que se envían a Google en cada zona. |
+| `MONTHLY_LIMIT` | `900` | Tope mensual de consultas de búsqueda por dispositivo. |
+| `CACHE_MS` | 12 horas | Tiempo durante el que se reutiliza una zona ya consultada. |
+| `FIELDS` | — | Campos solicitados a Places API; determinan el coste de cada consulta. |
+
+## Costes y límites de uso
+
+Cada zona nueva consume 10 consultas de Text Search. Google ofrece un uso gratuito mensual por tipo de consulta (consulta la [tabla de precios](https://developers.google.com/maps/billing-and-pricing/pricing) vigente). Para no superarlo, la aplicación:
+
+- detiene las consultas a Google al llegar a `MONTHLY_LIMIT` y muestra solo resultados de OpenStreetMap hasta el día 1;
+- reutiliza durante 12 horas los resultados de cada zona;
+- muestra el consumo del mes en **Ajustes**.
+
+El contador es local a cada dispositivo. Si varias personas usan la misma clave, configura además una alerta de presupuesto en Google Cloud.
+
+## Privacidad
+
+- La ubicación solo se usa para buscar locales en Google Maps y OpenStreetMap; no se envía a ningún otro servicio.
+- La app pide el permiso de ubicación con una explicación previa y permite buscar escribiendo una dirección.
+- Favoritos, preferencias y caché se guardan únicamente en el `localStorage` del dispositivo.
+- No hay servidor propio, cuentas de usuario ni analítica.
+
+## Limitaciones conocidas
+
+- **Proyectos con facturación en el Espacio Económico Europeo**: Places API no devuelve el texto de las reseñas ni las fotos, y sus [condiciones específicas](https://developers.google.com/maps/comms/eea/places) restringen mostrar contenido de Places junto a un mapa. Las reseñas y fotos se muestran mediante Places UI Kit y la puntuación se calcula sin analizar reseñas. El analizador de reseñas sigue en el código para proyectos de otras regiones.
+- Places UI Kit no permite filtrar reseñas por contenido. La ficha enlaza a Google Maps, donde sí se pueden buscar dentro de las reseñas.
+- Los favoritos no se sincronizan entre dispositivos.
+- La puntuación es orientativa: confirma siempre con el local que puede atender tus necesidades.
