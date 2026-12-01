@@ -27,10 +27,10 @@ App móvil (PWA: se instala desde el navegador como una app) que muestra los sit
 ### 1. Clave de Google Maps
 1. Entra en https://console.cloud.google.com/ y crea un proyecto.
 2. Activa la facturación (Google da un uso gratuito mensual; revisa los precios vigentes de Places API).
-3. En *APIs y servicios → Biblioteca* activa **Maps JavaScript API** y **Places API (New)**.
+3. En *APIs y servicios → Biblioteca* activa **Maps JavaScript API**, **Places API (New)** y **Places UI Kit** (este último muestra fotos y reseñas: con facturación en Europa, Places API ya no las devuelve).
 4. En *Credenciales* crea una clave de API y **restríngela**:
    - Restricción de aplicación: *Sitios web* → añade tu dominio (p. ej. `https://tuusuario.github.io/*`).
-   - Restricción de API: solo Maps JavaScript API y Places API (New).
+   - Restricción de API: solo Maps JavaScript API, Places API (New) y Places UI Kit.
 5. Recomendado: pon un límite de cuota diaria en Places API para no llevarte sustos.
 
 ### 2. Pon tu clave en `config.js` (recomendado)
@@ -77,7 +77,7 @@ En `app.js`:
 - `scorePlace()`: los pesos de cada fuente y la fórmula final.
 
 ## Límites a tener en cuenta
-- Google solo entrega **hasta 5 reseñas por sitio**; la app enlaza a Google Maps para ver todas.
+- Con facturación en el Espacio Económico Europeo, Places API no devuelve reseñas ni fotos: la fiabilidad se calcula con las búsquedas, el nombre y OpenStreetMap, y las opiniones se muestran con Places UI Kit en la ficha.
 - Las reseñas con fotos o en otros idiomas también se analizan, pero el análisis es por palabras clave: es orientativo.
 - Find Me Gluten Free y el listado de FACE no tienen API pública; la ficha incluye un enlace para buscar más opiniones de celíacos en internet.
 - Los favoritos se guardan en el navegador del móvil: si borras los datos del navegador o desinstalas la app, se pierden, y no se sincronizan entre dispositivos.
