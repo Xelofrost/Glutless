@@ -620,8 +620,59 @@ function locate() {
   if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación.');
   navigator.geolocation.getCurrentPosition(
     g => { if (t === locToken) setPos({ lat: g.coords.latitude, lng: g.coords.longitude }, 'Cerca de ti · cambiar zona'); },
-    () => { if (t === locToken) askManual('No hemos podido obtener tu ubicación. Escribe una zona o dirección.'); },
-    { enableHighAccuracy: true, timeout: 12000, maximumAge: 120000 });
+    err => {
+      if (t !== locToken) return;
+      if (err && err.code === 1) showLocationPrompt('denied');     // permiso denegado
+      else askManual('No hemos podido obtener tu ubicación (¿GPS apagado o sin cobertura?). Activa la ubicación del móvil y pulsa la diana, o escribe una zona.');
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 120000 });
+}
+
+/* ---------- Permiso de ubicación ---------- */
+const LOC_IMG = '<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="var(--brand-soft)"/><path d="M32 50s13-11.5 13-22a13 13 0 1 0-26 0c0 10.5 13 22 13 22Z" fill="var(--brand)"/><circle cx="32" cy="28" r="5" fill="#fff"/></svg>';
+function deniedSteps() {
+  const ua = navigator.userAgent || '';
+  if (/iphone|ipad|ipod/i.test(ua)) return `<ol>
+      <li>Abre <b>Ajustes</b> del iPhone → <b>Privacidad y seguridad</b> → <b>Localización</b> y comprueba que está activada.</li>
+      <li>En esa lista, entra en <b>Sitios web de Safari</b> y elige <b>Al usarse la app</b>.</li>
+      <li>Vuelve a Glutless y pulsa <b>Volver a intentarlo</b>. Si sigue sin preguntarte, en Safari toca <b>aA</b> → <b>Ajustes del sitio web</b> → <b>Ubicación</b> → <b>Permitir</b>.</li></ol>`;
+  return `<ol>
+      <li>Activa la <b>Ubicación</b> en los ajustes rápidos del móvil (desliza desde arriba).</li>
+      <li>Si tienes Glutless instalada: mantén pulsado su icono → <b>Información de la app</b> → <b>Permisos</b> → <b>Ubicación</b> → <b>Permitir</b>.</li>
+      <li>Si la usas en Chrome: toca el icono a la izquierda de la dirección → <b>Permisos</b> → <b>Ubicación</b> → <b>Permitir</b>.</li>
+      <li>Vuelve aquí y pulsa <b>Volver a intentarlo</b>.</li></ol>`;
+}
+function showLocationPrompt(mode) {
+  locToken++;
+  const denied = mode === 'denied';
+  $('#locLabel').textContent = denied ? 'Ubicación desactivada' : 'Elige una zona';
+  $('#status').textContent = '';
+  $('#list').innerHTML = `<li class="loc-ask">
+      ${LOC_IMG}
+      <h2>${denied ? 'Glutless no tiene permiso para usar tu ubicación' : 'Encuentra sitios sin gluten cerca de ti'}</h2>
+      <p>${denied
+        ? 'Lo has bloqueado antes, así que el móvil ya no te lo pregunta. Para activarlo:'
+        : 'Glutless usa el GPS solo para saber qué sitios tienes cerca. Tu ubicación se usa únicamente para buscar en Google Maps y OpenStreetMap; no se comparte con nadie más.'}</p>
+      ${denied ? deniedSteps() : ''}
+      <div class="loc-actions">
+        <button class="btn primary" type="button" data-loc-allow>${denied ? 'Volver a intentarlo' : 'Permitir ubicación'}</button>
+        <button class="btn ghost" type="button" data-loc-manual>Prefiero escribir una zona</button>
+      </div>
+    </li>`;
+  $('[data-loc-allow]').addEventListener('click', locate);
+  $('[data-loc-manual]').addEventListener('click', () => askManual('Escribe una calle, barrio o ciudad en el buscador de arriba.'));
+}
+// Pide permiso con una explicación antes del aviso del sistema; si ya está concedido, localiza directamente
+async function requestLocation() {
+  if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación. Escribe una zona o dirección.');
+  let st = null;
+  try { st = await navigator.permissions?.query({ name: 'geolocation' }); } catch {}
+  if (st) {
+    st.onchange = () => { if (st.state === 'granted' && !state.pos) locate(); };
+    if (st.state === 'granted') return locate();
+    if (st.state === 'denied') return showLocationPrompt('denied');
+  }
+  showLocationPrompt('ask');
 }
 function askManual(msg) {
   $('#locLabel').textContent = 'Elige una zona';
@@ -787,7 +838,7 @@ async function start() {
     showLoading(); $('#status').textContent = 'Cargando Google Maps…';
     await loadGoogle(state.cfg.key);
     await initLibs();
-    locate();
+    requestLocation();
   } catch (e) {
     console.error(e); showSetup('No se pudo cargar Google Maps. Comprueba tu conexión y la clave.');
   }
