@@ -487,7 +487,8 @@ function renderMap(items) {
   const me = document.createElement('div'); me.className = 'me';
   state.meMarker = new AdvancedMarkerElement({ map: state.map, position: state.pos, content: me, title: 'Tú', zIndex: 999 });
   const bounds = new google.maps.LatLngBounds(state.pos);
-  items.forEach((p, i) => {
+  // Solo los 40 mejores según el orden elegido: con más, el mapa se vuelve ilegible
+  items.slice(0, 40).forEach((p, i) => {
     const m = new AdvancedMarkerElement({ map: state.map, position: { lat: p.lat, lng: p.lng }, content: pinEl(p, String(p.trust)), zIndex: 500 - i, gmpClickable: true });
     m.addListener('click', () => openDetail(p));
     state.markers.push(m);
