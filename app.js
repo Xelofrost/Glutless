@@ -574,12 +574,16 @@ function setPos(pos, label) {
   if (state.map) state.map.setCenter(pos);
   search();
 }
+// Cada petición de ubicación lleva un número; si el usuario busca una zona a mano
+// mientras tanto, la respuesta tardía del GPS se ignora y no pisa sus resultados.
+let locToken = 0;
 function locate() {
+  const t = ++locToken;
   $('#locLabel').textContent = 'Buscando tu ubicación…';
   if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación.');
   navigator.geolocation.getCurrentPosition(
-    g => setPos({ lat: g.coords.latitude, lng: g.coords.longitude }, 'Cerca de ti · cambiar zona'),
-    () => askManual('No hemos podido obtener tu ubicación. Escribe una zona o dirección.'),
+    g => { if (t === locToken) setPos({ lat: g.coords.latitude, lng: g.coords.longitude }, 'Cerca de ti · cambiar zona'); },
+    () => { if (t === locToken) askManual('No hemos podido obtener tu ubicación. Escribe una zona o dirección.'); },
     { enableHighAccuracy: true, timeout: 12000, maximumAge: 120000 });
 }
 function askManual(msg) {
@@ -589,6 +593,7 @@ function askManual(msg) {
 }
 async function geocode(text) {
   if (!state.lib) return;
+  locToken++;   // anula cualquier ubicación GPS pendiente
   $('#status').textContent = 'Buscando la zona…';
   try {
     const { places } = await textSearch({ textQuery: text, fields: ['location', 'displayName', 'formattedAddress'], maxResultCount: 1, language: 'es' });
