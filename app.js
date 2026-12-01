@@ -8,13 +8,22 @@
 /* ================== Configuración ================== */
 const LS_CFG = 'sgc_cfg_v1';
 const LS_CACHE = 'sgc_cache_v1_';
-const CACHE_MS = 30 * 60 * 1000;           // 30 min: ahorra llamadas (y dinero) a Google
-const QUERIES = [                          // varias búsquedas para no depender de una sola
+const CACHE_MS = 12 * 60 * 60 * 1000;      // 12 h: repetir una zona no gasta consultas
+const QUERIES = [                          // 10 búsquedas por zona para no dejarse sitios
   'restaurante sin gluten',
   'apto para celíacos',
+  'menú para celíacos',
   'gluten free restaurant',
-  'panadería pastelería sin gluten',
+  'panadería sin gluten',
+  'pastelería sin gluten',
+  'pizzería sin gluten',
+  'hamburguesería sin gluten',
+  'cafetería sin gluten',
+  'tapas sin gluten',
 ];
+// Tope mensual de consultas de búsqueda (Google da 1.000 gratis al mes de este tipo)
+const LS_USAGE = 'sgc_usage_v1';
+const MONTHLY_LIMIT = 900;
 const FIELDS = ['id','displayName','formattedAddress','location','rating','userRatingCount',
   'reviews','googleMapsURI','websiteURI','nationalPhoneNumber','regularOpeningHours',
   'utcOffsetMinutes','photos','primaryTypeDisplayName','priceLevel','businessStatus'];
@@ -36,6 +45,15 @@ const ls = {
   set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   clearCache(){ try { Object.keys(localStorage).filter(k => k.startsWith(LS_CACHE)).forEach(k => localStorage.removeItem(k)); } catch {} },
 };
+
+/* ================== Contador de uso ================== */
+const monthKey = () => new Date().toISOString().slice(0, 7);
+function usage() {
+  const u = ls.get(LS_USAGE);
+  return u && u.m === monthKey() ? u : { m: monthKey(), n: 0 };
+}
+function addUsage(n) { const u = usage(); u.n += n; ls.set(LS_USAGE, u); }
+const usageLeft = () => MONTHLY_LIMIT - usage().n;
 
 /* ================== Análisis de reseñas ================== */
 // Señales positivas y negativas sobre seguridad para celíacos (texto normalizado, sin tildes)
@@ -183,6 +201,7 @@ function isOpenNow(hours, offsetMin) {
 async function googleSearch(center, radius) {
   const { Place } = state.lib;
   const bias = { center, radius: Math.min(radius, 50000) };
+  addUsage(QUERIES.length);
   const runs = await Promise.allSettled(QUERIES.map(q => textSearch({
     textQuery: q, fields: FIELDS, locationBias: bias, maxResultCount: 20, language: 'es',
   })));
@@ -285,9 +304,16 @@ async function search() {
     let places, cached = ls.get(ck);
     if (cached && Date.now() - cached.t < CACHE_MS) places = cached.places;
     else {
-      const [g, o] = await Promise.all([googleSearch({ lat, lng }, R), osmSearch({ lat, lng }, R)]);
-      places = mergeOsm(g, o);
-      ls.set(ck, { t: Date.now(), places });
+      if (usageLeft() < QUERIES.length) {
+        // Tope alcanzado: no se llama a Google, solo OpenStreetMap (gratis)
+        state.limitHit = true;
+        places = mergeOsm([], await osmSearch({ lat, lng }, R));
+      } else {
+        state.limitHit = false;
+        const [g, o] = await Promise.all([googleSearch({ lat, lng }, R), osmSearch({ lat, lng }, R)]);
+        places = mergeOsm(g, o);
+        ls.set(ck, { t: Date.now(), places });
+      }
     }
     places = places.map(p => ({ ...p, reviews: p.reviews.map(r => ({ ...r })) }));
     for (const p of places) {
@@ -420,6 +446,7 @@ function render() {
   $('#status').textContent = total
     ? `${items.length} sitio${items.length === 1 ? '' : 's'} a menos de ${fmtDist(state.radius)}${items.length !== total ? ` (de ${total})` : ''} · datos de Google Maps y OpenStreetMap`
     : '';
+  if (state.limitHit) $('#status').textContent = `Has llegado al límite gratuito de este mes (${MONTHLY_LIMIT} consultas a Google). Hasta el día 1 solo se muestran sitios de OpenStreetMap. ` + $('#status').textContent;
   if (!items.length) {
     $('#list').innerHTML = `<li class="empty"><b>${total ? 'Ningún sitio con estos filtros' : 'No hemos encontrado sitios cerca'}</b>${total ? 'Prueba a quitar algún filtro.' : 'Amplía el radio de búsqueda o busca otra zona.'}</li>`;
   } else {
@@ -573,6 +600,8 @@ async function geocode(text) {
 
 /* ================== Ajustes ================== */
 function showSetup(msg = '') {
+  const u = usage();
+  $('#usageInfo').textContent = `Este mes: ${u.n} de ${MONTHLY_LIMIT} consultas a Google (${Math.floor(Math.max(0, MONTHLY_LIMIT - u.n) / QUERIES.length)} búsquedas de zona disponibles). Se reinicia el día 1.`;
   $('#keyInput').value = state.cfg.key || '';
   $('#mapIdInput').value = state.cfg.mapId || '';
   $('#setupMsg').textContent = msg;
@@ -630,14 +659,22 @@ function bind() {
       if (state.view === 'fav') renderFavs(); else render();
     }
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeDetail(); $('#iosSheet').hidden = true; if (state.cfg.key) $('#setup').hidden = true; } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeDetail(); $('#iosSheet').hidden = true; $('#setup').hidden = true; } });
 
   $('#locForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#locInput').value.trim(); if (v) { geocode(v); $('#locInput').blur(); } });
   $('#btnLocate').addEventListener('click', () => { $('#locInput').value = ''; locate(); });
   $('#locLabel').addEventListener('click', () => $('#locInput').focus());
 
   $('#btnSettings').addEventListener('click', () => showSetup());
-  $('#setup').addEventListener('click', e => { if (e.target.closest('[data-close-setup]') && state.cfg.key) $('#setup').hidden = true; });
+  $('#setup').addEventListener('click', e => {
+    if (!e.target.closest('[data-close-setup]')) return;
+    $('#setup').hidden = true;
+    if (!state.cfg.key) {
+      $('#status').innerHTML = 'Falta conectar Google Maps. <button class="btn small primary" type="button" id="openSetup">Poner la clave</button>';
+      $('#list').innerHTML = '';
+      $('#openSetup').addEventListener('click', () => showSetup());
+    }
+  });
   $('#btnClearCache').addEventListener('click', () => { ls.clearCache(); $('#setupMsg').textContent = 'Caché borrada.'; });
   $('#btnSaveKey').addEventListener('click', () => {
     const key = $('#keyInput').value.trim(), mapId = $('#mapIdInput').value.trim();

@@ -1,6 +1,6 @@
 // Service worker: guarda la "carcasa" de la app para que abra al instante y funcione como app instalada.
 // Los datos (Google Maps, OpenStreetMap) siempre se piden en directo.
-const CACHE = 'sgc-shell-v3';
+const CACHE = 'sgc-shell-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });

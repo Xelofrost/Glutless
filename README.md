@@ -7,7 +7,7 @@ App móvil (PWA: se instala desde el navegador como una app) que muestra los sit
 ## Qué hace
 
 - Detecta tu ubicación (o buscas otra zona) y busca en un radio de 1 a 25 km.
-- **Google Maps (Places API New)**: lanza 4 búsquedas distintas ("restaurante sin gluten", "apto para celíacos", "gluten free restaurant", "panadería pastelería sin gluten") y lee las reseñas de cada sitio.
+- **Google Maps (Places API New)**: lanza 10 búsquedas distintas por zona (restaurantes, panaderías, pastelerías, pizzerías, hamburgueserías, cafeterías, tapas, menús para celíacos y en inglés) y lee las reseñas de cada sitio.
 - **OpenStreetMap (Overpass)**: cruza con los locales etiquetados `diet:gluten_free=only/yes/limited` (información comunitaria e independiente de Google).
 - Analiza las reseñas buscando señales para celíacos:
   - A favor: 100% sin gluten, cocina separada, freidora aparte, protocolo, personal informado, sin reacciones, carta sin gluten, certificado FACE / Espiga Barrada…
@@ -20,7 +20,7 @@ App móvil (PWA: se instala desde el navegador como una app) que muestra los sit
 - Ficha de cada sitio: foto, puntuaciones explicadas, mapa con su ubicación y la tuya, horario, reseñas que hablan del gluten (resaltadas), resto de opiniones y botones **Localizar en Google Maps**, Cómo llegar, Web y Teléfono.
 - **Favoritos**: corazón en cada local (lista y ficha) para guardar los sitios que has visitado. Pestaña *Favoritos* con la fecha en que los guardaste; se ven aunque estés en otra ciudad. Se guardan en el propio móvil.
 - **Instalable**: botón *Instalar* dentro de la app (Android: instalación con un toque; iPhone: guía paso a paso), icono adaptativo, accesos directos al mantener pulsado el icono (*Mis favoritos*, *Cerca de mí*) y arranque instantáneo sin conexión de la interfaz.
-- Caché de 30 min por zona para ahorrar peticiones.
+- Caché de 12 h por zona y tope de 900 consultas a Google al mes por móvil (Google da 1.000 gratis): al llegar, solo muestra OpenStreetMap hasta el día 1. El contador está en Ajustes.
 
 ## Puesta en marcha (15 min)
 
