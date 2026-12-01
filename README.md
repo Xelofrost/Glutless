@@ -36,9 +36,10 @@ Glutless es una aplicación web progresiva (PWA) pensada para personas celíacas
 | | |
 | --- | --- |
 | **Búsqueda cercana** | Por GPS o escribiendo cualquier dirección, con radio de 1 a 25 km. |
+| **Arranque instantáneo** | Al abrir, muestra al momento la última zona consultada y la actualiza cuando llega el GPS. |
 | **Puntuación de fiabilidad** | De 0 a 100, explicada punto por punto en cada ficha. |
 | **Filtros y orden** | Locales especializados, abiertos ahora o solo fiables; orden recomendado, por fiabilidad, calidad o distancia. |
-| **Ficha del local** | Mapa, dirección, horario, web, teléfono, fotos y reseñas de Google, ruta a pie y botón para localizarlo en Google Maps. |
+| **Ficha del local** | Mapa, dirección, horario (con el día de hoy resaltado), web, teléfono, fotos y reseñas de Google, ruta a pie y botón para localizarlo en Google Maps. Se cierra con el botón atrás del móvil. |
 | **Reseñas sobre gluten** | Acceso directo para ver en Google Maps solo las opiniones que hablan del gluten. |
 | **Mapa** | Los 40 mejores resultados con su puntuación. |
 | **Favoritos** | Guarda los locales visitados, con fecha, accesibles desde cualquier ciudad. |
@@ -179,5 +180,6 @@ El contador es local a cada dispositivo. Si varias personas usan la misma clave,
 
 - **Proyectos con facturación en el Espacio Económico Europeo**: Places API no devuelve el texto de las reseñas ni las fotos, y sus [condiciones específicas](https://developers.google.com/maps/comms/eea/places) restringen mostrar contenido de Places junto a un mapa. Las reseñas y fotos se muestran mediante Places UI Kit y la puntuación se calcula sin analizar reseñas. El analizador de reseñas sigue en el código para proyectos de otras regiones.
 - Places UI Kit no permite filtrar reseñas por contenido. La ficha enlaza a Google Maps, donde sí se pueden buscar dentro de las reseñas.
+- Si Google no responde, la app muestra solo los locales de OpenStreetMap y no descuenta esas consultas del tope.
 - Los favoritos no se sincronizan entre dispositivos.
 - La puntuación es orientativa: confirma siempre con el local que puede atender tus necesidades.
