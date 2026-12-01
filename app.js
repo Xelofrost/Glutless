@@ -70,7 +70,7 @@ function findZone(pos, R) {
   const now = Date.now(); let best = null;
   for (const z of ls.get(LS_ZONES) || []) {
     if (now - z.t > CACHE_MS) continue;
-    const fits = haversine(pos, z) + R <= z.r + Math.max(300, 0.25 * R);
+    const fits = haversine(pos, z) + R <= z.r + Math.max(300, 0.25 * R) && z.r <= Math.max(2.5 * R, 5000);
     if (fits && (!best || z.t > best.t)) best = z;
   }
   return best;
@@ -133,7 +133,8 @@ function analyzeReview(r) {
 function scorePlace(p) {
   const reasons = [];
   let trust = 12;                                   // aparece en búsquedas de celiaquía
-  reasons.push(['neu', `Aparece en ${p.hits} búsqueda${p.hits === 1 ? '' : 's'} específica${p.hits === 1 ? '' : 's'} de Google Maps para celíacos`]);
+  if (p.hits) reasons.push(['neu', `Aparece en ${p.hits} búsqueda${p.hits === 1 ? '' : 's'} específica${p.hits === 1 ? '' : 's'} de Google Maps para celíacos`]);
+  else reasons.push(['neu', 'Solo aparece en OpenStreetMap: Google no lo ha devuelto en las búsquedas para celíacos']);
   if (p.hits > 1) trust += (p.hits - 1) * 6;
   if (!p.hits) trust = 4;
 
@@ -194,15 +195,26 @@ function haversine(a, b) {
 }
 const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0).replace('.', ',')} km`;
 const fmtRating = r => r ? r.toFixed(1).replace('.', ',') : '';
-const mapsLink = p => p.mapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.name + ' ' + (p.address || ''))}${p.gid ? '&query_place_id=' + encodeURIComponent(p.gid) : ''}`;
-const dirLink = p => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(p.name)}&destination_place_id=${encodeURIComponent(p.gid || '')}&travelmode=walking`;
+const mapsLink = p => p.mapsUrl || (p.gid
+  ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.name)}&query_place_id=${encodeURIComponent(p.gid)}`
+  : `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`);           // sitio solo de OSM: punto exacto
+const dirLink = p => p.gid
+  ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(p.name)}&destination_place_id=${encodeURIComponent(p.gid)}&travelmode=walking`
+  : `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=walking`;
 
 /* ================== Google Maps ================== */
 function loadGoogle(key) {
   if (window.google?.maps?.importLibrary) return Promise.resolve();
   return new Promise((res, rej) => {
     window.__sgcInit = res;
-    window.gm_authFailure = () => { showSetup('Google ha rechazado la clave. Revisa que sea correcta, que tenga activadas Maps JavaScript API y Places API (New), y que esta web esté permitida.'); };
+    window.gm_authFailure = () => {
+      const fileKey = (window.SGC_CONFIG || {}).googleMapsApiKey;
+      const saved = ls.get(LS_CFG) || {};
+      if (saved.key && fileKey && saved.key !== fileKey) {      // clave antigua guardada en el móvil: se descarta
+        delete saved.key; delete saved.keyOverride; ls.set(LS_CFG, saved); location.reload(); return;
+      }
+      showSetup('Google ha rechazado la clave. Revisa que sea correcta, que tenga activadas Maps JavaScript API, Places API (New) y Places UI Kit, y que esta web esté permitida.');
+    };
     const s = document.createElement('script');
     s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&language=es&callback=__sgcInit`;
     s.async = true; s.onerror = () => rej(new Error('No se pudo cargar Google Maps'));
@@ -253,7 +265,7 @@ async function googleSearch(center, radius) {
       byId.set(pl.id, { pl, hits: 1 });
     }
   }
-  if (!ok) throw lastErr || new Error('Sin respuesta de Google');
+  if (!ok) { addUsage(-QUERIES.length); throw lastErr || new Error('Sin respuesta de Google'); }   // si todo falló, no cuenta
   const out = [];
   for (const { pl, hits } of byId.values()) {
     let openNow = null;
@@ -338,11 +350,13 @@ async function search() {
   state.busy = true;
   const { lat, lng } = state.pos, R = state.radius;
   const force = state.forceRefresh; state.forceRefresh = false;
-  showLoading();
+  const zone = force ? null : findZone(state.pos, R);
+  if (!zone) showLoading();            // con una zona guardada el resultado es inmediato: sin esqueleto que parpadee
+  state.googleError = null;
   try {
     let places;
-    const zone = force ? null : findZone(state.pos, R);
     state.cachedAt = zone ? zone.t : null;
+    state.limitHit = false;
     if (zone) places = zone.places;
     else {
       if (usageLeft() < QUERIES.length) {
@@ -350,10 +364,12 @@ async function search() {
         state.limitHit = true;
         places = mergeOsm([], await osmSearch({ lat, lng }, R));
       } else {
-        state.limitHit = false;
-        const [g, o] = await Promise.all([googleSearch({ lat, lng }, R), osmSearch({ lat, lng }, R)]);
-        places = mergeOsm(g, o);
-        saveZone(state.pos, R, places);
+        const [g, o] = await Promise.all([
+          googleSearch({ lat, lng }, R).catch(err => { state.googleError = err; return null; }),
+          osmSearch({ lat, lng }, R)]);
+        if (!g && !o.length) throw state.googleError;          // sin nada que enseñar: error
+        places = mergeOsm(g || [], o);
+        if (g) saveZone(state.pos, R, places);                  // solo se guarda una búsqueda completa
       }
     }
     places = places.map(p => ({ ...p, reviews: p.reviews.map(r => ({ ...r })) }));
@@ -510,13 +526,14 @@ function renderFavs() {
     : `<li class="empty"><b>Aún no tienes favoritos</b>Pulsa el corazón de un local que hayas visitado y te gustó para guardarlo aquí.</li>`;
 }
 
-function render() {
+function render(opts = {}) {
   const items = visiblePlaces();
   const total = state.places.length;
   $('#status').textContent = total
     ? `${items.length} sitio${items.length === 1 ? '' : 's'} a menos de ${fmtDist(state.radius)}${items.length !== total ? ` (de ${total})` : ''} · datos de Google Maps y OpenStreetMap`
     : '';
   if (state.limitHit) $('#status').textContent = `Has llegado al límite gratuito de este mes (${MONTHLY_LIMIT} consultas a Google). Hasta el día 1 solo se muestran sitios de OpenStreetMap. ` + $('#status').textContent;
+  if (state.googleError) $('#status').textContent = 'Google no ha respondido, así que solo ves sitios de OpenStreetMap. Vuelve a intentarlo en un rato pulsando la diana o cambiando el radio. ' + $('#status').textContent;
   if (total && state.cachedAt) {
     const more = document.createElement('span');
     more.className = 'cache-info';
@@ -530,7 +547,7 @@ function render() {
   } else {
     $('#list').innerHTML = items.map((p, i) => cardHtml(p, { attr: `data-i="${state.places.indexOf(p)}"`, num: i + 1 })).join('');
   }
-  if (state.view === 'map') renderMap(items);
+  if (state.view === 'map') renderMap(items, opts.fit !== false);
   if (state.view === 'fav') renderFavs();
 }
 
@@ -547,7 +564,7 @@ function pinEl(p, label) {
   const d = document.createElement('div');
   d.className = `pin t-${p.tier}${isFav(p) ? ' fav' : ''}`; d.textContent = (isFav(p) ? '♥ ' : '') + label; return d;
 }
-function renderMap(items) {
+function renderMap(items, fit = true) {
   ensureMap();
   const { AdvancedMarkerElement } = state.lib;
   state.markers.forEach(m => m.map = null); state.markers = [];
@@ -562,6 +579,7 @@ function renderMap(items) {
     state.markers.push(m);
     if (i < 15) bounds.extend({ lat: p.lat, lng: p.lng });
   });
+  if (!fit) return;                      // p. ej. al marcar un favorito: el mapa no salta
   if (items.length) state.map.fitBounds(bounds, 48); else state.map.setCenter(state.pos);
 }
 
@@ -579,6 +597,10 @@ function reviewHtml(r) {
     ${tags ? `<div class="tags">${tags}</div>` : ''}
   </div>`;
 }
+
+// ¿Esta línea del horario ("martes: 9:00–21:00") es la de hoy?
+const DAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+const isToday = line => norm(line).startsWith(DAYS[new Date().getDay()]);
 
 function openDetail(p) {
   const rel = p.reviews.filter(r => r.a).sort((a, b) => Math.abs(b.a.score) - Math.abs(a.a.score));
@@ -616,7 +638,7 @@ function openDetail(p) {
     <div class="d-map" id="dMapSlot"></div>
     <dl class="info" style="margin-top:12px">
       ${p.address ? `<div><span class="k">Dirección</span><span>${esc(p.address)}</span></div>` : ''}
-      ${p.hours.length ? `<div><span class="k">Horario</span><ul class="hours">${p.hours.map(h => `<li>${esc(h)}</li>`).join('')}</ul></div>` : ''}
+      ${p.hours.length ? `<div><span class="k">Horario</span><ul class="hours">${p.hours.map(h => `<li${isToday(h) ? ' class="today"' : ''}>${esc(h)}</li>`).join('')}</ul></div>` : ''}
     </dl>
 
     ${p.reviews.length ? `
@@ -634,9 +656,13 @@ function openDetail(p) {
     ${p.photoAttr ? `<p class="attr">Foto: ${esc(p.photoAttr)} · Google Maps</p>` : ''}
   `;
   state.detailP = p;
+  state.lastFocus = document.activeElement;
   $('#sheet').hidden = false;
   document.body.style.overflow = 'hidden';
   $('#sheet .sheet-card').scrollTop = 0;
+  $('#sheet .close').focus({ preventScroll: true });
+  // Botón "atrás" del móvil: cierra la ficha en vez de salir de la app
+  if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
   if (p.gid) mountGoogleDetails(p.gid);
   requestAnimationFrame(() => {
     if (!state.lib) return;
@@ -672,14 +698,19 @@ function mountGoogleDetails(placeId) {
   box.appendChild(el);
 }
 
-function closeDetail() {
+function closeDetail(fromHistory) {
+  if ($('#sheet').hidden) return;
   $('#sheet').hidden = true; document.body.style.overflow = '';
   $('#detail').innerHTML = ''; state.detailP = null;   // el mapa de la ficha se conserva para reutilizarlo
+  if (!fromHistory && history.state?.sheet) history.back();
+  state.lastFocus?.focus?.({ preventScroll: true });
 }
 
 /* ================== Ubicación ================== */
-function setPos(pos, label) {
+const LS_LAST = 'sgc_last_v1';
+function setPos(pos, label, saveLabel = label) {
   state.pos = pos; state.posLabel = label;
+  ls.set(LS_LAST, { lat: pos.lat, lng: pos.lng, label: saveLabel });
   $('#locLabel').textContent = label;
   if (state.map) state.map.setCenter(pos);
   search();
@@ -689,13 +720,21 @@ function setPos(pos, label) {
 let locToken = 0;
 function locate() {
   const t = ++locToken;
+  const hadResults = state.places.length > 0;
   $('#locLabel').textContent = 'Buscando tu ubicación…';
-  $('#status').textContent = 'Buscando tu ubicación… (si tarda, escribe una zona arriba)';
+  if (!hadResults) $('#status').textContent = 'Buscando tu ubicación… (si tarda, escribe una zona arriba)';
   if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación.');
   navigator.geolocation.getCurrentPosition(
     g => { if (t === locToken) setPos({ lat: g.coords.latitude, lng: g.coords.longitude }, 'Cerca de ti · cambiar zona'); },
     err => {
       if (t !== locToken) return;
+      if (state.places.length) {                                  // hay resultados: se conservan y solo se avisa
+        $('#locLabel').textContent = state.posLabel || 'Elige una zona';
+        $('#status').textContent = err?.code === 1
+          ? 'No hay permiso de ubicación: sigues viendo la última zona. Actívalo en los ajustes del móvil o escribe otra zona.'
+          : 'No hemos podido actualizar tu ubicación (¿GPS apagado?). Sigues viendo la última zona.';
+        return;
+      }
       if (err && err.code === 1) showLocationPrompt('denied');     // permiso denegado
       else askManual('No hemos podido obtener tu ubicación (¿GPS apagado o sin cobertura?). Activa la ubicación del móvil y pulsa la diana, o escribe una zona.');
     },
@@ -738,15 +777,21 @@ function showLocationPrompt(mode) {
 }
 // Pide permiso con una explicación antes del aviso del sistema; si ya está concedido, localiza directamente
 async function requestLocation() {
-  if (!navigator.geolocation) return askManual('Tu navegador no permite la ubicación. Escribe una zona o dirección.');
+  // Si la última zona sigue guardada, se enseña ya (sin gastar) mientras llega el GPS
+  const last = ls.get(LS_LAST);
+  const restored = !!(last && findZone(last, state.radius));
+  if (restored) setPos({ lat: last.lat, lng: last.lng },
+    last.label.startsWith('Cerca de ti') ? 'Tu última ubicación · cambiar zona' : `Última zona: ${last.label}`, last.label);
+  if (!navigator.geolocation) return restored || askManual('Tu navegador no permite la ubicación. Escribe una zona o dirección.');
   let st = null;
   try { st = await navigator.permissions?.query({ name: 'geolocation' }); } catch {}
   if (st) {
-    st.onchange = () => { if (st.state === 'granted' && !state.pos) locate(); };
+    st.onchange = () => { if (st.state === 'granted') locate(); };
     if (st.state === 'granted') return locate();
+    if (restored) return;                // ya hay resultados: la diana pide el permiso cuando quieras
     if (st.state === 'denied') return showLocationPrompt('denied');
   }
-  showLocationPrompt('ask');
+  if (!restored) showLocationPrompt('ask');
 }
 function askManual(msg) {
   $('#locLabel').textContent = 'Elige una zona';
@@ -787,7 +832,7 @@ function bind() {
   $('#radiusChips').addEventListener('click', e => {
     const b = e.target.closest('[data-r]'); if (!b) return;
     document.querySelectorAll('#radiusChips .chip').forEach(c => c.classList.toggle('on', c === b));
-    state.radius = +b.dataset.r; ls.set(LS_CFG, { ...state.cfg, radius: state.radius }); search();
+    state.radius = +b.dataset.r; state.cfg.radius = state.radius; ls.set(LS_CFG, state.cfg); search();
   });
   [['#fDedicated', 'dedicated'], ['#fOpen', 'open'], ['#fReliable', 'reliable']].forEach(([id, k]) => {
     $(id).addEventListener('click', () => {
@@ -815,7 +860,7 @@ function bind() {
     if (e.target.closest('[data-stop]')) return;
     const c = e.target.closest('.card'); if (!c) return;
     const p = placeOf(c); if (!p) return;
-    if (e.target.closest('[data-fav]')) { toggleFav(p); state.view === 'fav' ? renderFavs() : render(); return; }
+    if (e.target.closest('[data-fav]')) { toggleFav(p); state.view === 'fav' ? renderFavs() : render({ fit: false }); return; }
     openDetail(p);
   };
   const onCardKey = e => {
@@ -834,10 +879,15 @@ function bind() {
     if (b && state.detailP) {
       const on = toggleFav(state.detailP);
       b.outerHTML = favBtn(state.detailP);
-      if (state.view === 'fav') renderFavs(); else render();
+      if (state.view === 'fav') renderFavs(); else render({ fit: false });
     }
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeDetail(); $('#iosSheet').hidden = true; $('#setup').hidden = true; } });
+  window.addEventListener('popstate', () => closeDetail(true));
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    closeDetail(); $('#iosSheet').hidden = true;
+    if (!$('#setup').hidden) $('#setup .close').click();        // misma lógica que la X de Ajustes
+  });
 
   $('#locForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#locInput').value.trim(); if (v) { geocode(v); $('#locInput').blur(); } });
   $('#btnLocate').addEventListener('click', () => { $('#locInput').value = ''; locate(); });
@@ -858,7 +908,8 @@ function bind() {
     const key = $('#keyInput').value.trim(), mapId = $('#mapIdInput').value.trim();
     if (!/^AIza[\w-]{20,}$/.test(key)) { $('#setupMsg').textContent = 'Esa clave no parece válida (empieza por "AIza").'; return; }
     const changed = key !== state.cfg.key;
-    state.cfg = { ...state.cfg, key, mapId };
+    const fileKey = (window.SGC_CONFIG || {}).googleMapsApiKey;
+    state.cfg = { ...state.cfg, key, mapId, keyOverride: !!fileKey && key !== fileKey };
     ls.set(LS_CFG, state.cfg);
     if (changed && window.google?.maps) { location.reload(); return; }
     $('#setup').hidden = true; start();
@@ -921,14 +972,19 @@ async function start() {
     await initLibs();
     requestLocation();
   } catch (e) {
-    console.error(e); showSetup('No se pudo cargar Google Maps. Comprueba tu conexión y la clave.');
+    console.error(e);
+    $('#list').innerHTML = '';
+    $('#status').innerHTML = `<span class="err">No se pudo conectar con Google Maps.</span> ${navigator.onLine === false ? 'Parece que no tienes conexión.' : 'Comprueba tu conexión.'} Tus favoritos siguen disponibles en su pestaña.<br><button class="btn small" type="button" id="retryStart">Reintentar</button>`;
+    $('#retryStart').addEventListener('click', () => location.reload());
   }
 }
 
 function init() {
   const saved = ls.get(LS_CFG) || {};
   const file = window.SGC_CONFIG || {};
-  state.cfg = { key: saved.key || file.googleMapsApiKey || '', mapId: saved.mapId || file.mapId || '', radius: saved.radius };
+  // La clave publicada con la web manda; la escrita en el móvil solo si no hay otra o se cambió a propósito
+  const key = (saved.keyOverride && saved.key) || file.googleMapsApiKey || saved.key || '';
+  state.cfg = { key, keyOverride: !!saved.keyOverride, mapId: saved.mapId || file.mapId || '', radius: saved.radius };
   if (saved.radius) {
     state.radius = saved.radius;
     document.querySelectorAll('#radiusChips .chip').forEach(c => c.classList.toggle('on', +c.dataset.r === saved.radius));
