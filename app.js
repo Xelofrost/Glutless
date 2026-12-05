@@ -39,8 +39,10 @@ const FIELDS = ['id','displayName','formattedAddress','location','rating','userR
   'utcOffsetMinutes','primaryTypeDisplayName','priceLevel','businessStatus','types'];
 // 'reviews' y 'photos' no se piden: con facturación europea llegan vacíos y encarecen cada consulta
 // (Google cobra la tarifa "Atmosphere"). Las fotos y reseñas se ven en la ficha con Places UI Kit.
-// Servidores públicos de OpenStreetMap: si el principal está saturado se prueba el otro
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+// Servidores públicos de OpenStreetMap (Overpass): si uno está saturado o tarda, se prueba el siguiente
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.openstreetmap.fr/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const OSM_HEDGE_MS = 4000;                 // si un servidor no contesta en 4 s, se pregunta también al siguiente
 const OSM_WAIT_MS = 5000;                  // lo que se espera a OSM antes de enseñar ya lo de Google
 // Tipos de Google que son sitios donde comer o comprar comida (fuera quedan asociaciones, oficinas…)
 const FOOD_TYPES = /(^|,)(food|restaurant|cafe|bar|pub|bakery|meal_takeaway|meal_delivery|store|food_store|night_club|[a-z_]+_restaurant)(,|$)/;
@@ -348,31 +350,41 @@ async function googleSearch(center, radius) {
   return out;
 }
 
-// Devuelve { ok, list }. Los servidores públicos de Overpass a veces tardan más de medio minuto
-// o rechazan peticiones cuando están saturados: se prueba el principal, luego el alternativo
-// y, tras una pausa, otra vez el principal. Corre en segundo plano, sin frenar la lista.
+// Pregunta a los servidores de Overpass. Devuelve la lista de elementos o null si ninguno responde bien.
+// Empieza por el principal; si falla o tarda más de OSM_HEDGE_MS, lanza también el siguiente, y se
+// queda con la primera respuesta válida (los servidores públicos a veces tardan medio minuto o rechazan
+// peticiones cuando están saturados).
+function overpass(q) {
+  return new Promise(resolve => {
+    const ctrls = []; let i = 0, running = 0, done = false;
+    const finish = v => { if (done) return; done = true; ctrls.forEach(c => c.abort()); resolve(v); };
+    const next = () => {
+      if (done) return;
+      if (i >= OVERPASS.length) { if (!running) finish(null); return; }
+      const url = OVERPASS[i++], ctrl = new AbortController(); ctrls.push(ctrl); running++;
+      const hedge = setTimeout(next, OSM_HEDGE_MS), stop = setTimeout(() => ctrl.abort(), 25000);
+      fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrl.signal })
+        .then(res => res.ok ? res.json() : null)                       // una página de error no es JSON: salta al catch
+        .then(js => Array.isArray(js?.elements) && !/error/i.test(js.remark || '') ? js.elements : null)
+        .catch(() => null)
+        .then(els => { clearTimeout(hedge); clearTimeout(stop); running--; els ? finish(els) : next(); });
+    };
+    next();
+  });
+}
+
+// Devuelve { ok, list }: ok = false si OpenStreetMap no respondió (se reintentará más tarde)
 async function osmSearch(center, radius) {
   const r = Math.min(radius, 25000);
-  const q = `[out:json][timeout:25];(nwr["diet:gluten_free"~"^(yes|only|limited)$"](around:${r},${center.lat},${center.lng});nwr["cuisine"~"gluten_free"](around:${r},${center.lat},${center.lng}););out center tags 200;`;
-  const tries = [[OVERPASS[0], 30000, 0], [OVERPASS[1], 20000, 1000], [OVERPASS[0], 30000, 4000]];
-  for (const [url, ms, pause] of tries) {
-    if (pause) await sleep(pause);
-    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
-    try {
-      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrl.signal });
-      if (!res.ok) continue;
-      const js = await res.json();                                         // si devuelve una página de error, falla aquí
-      if (!Array.isArray(js.elements) || /error/i.test(js.remark || '')) continue;
-      return { ok: true, list: js.elements.filter(e => e.tags?.name).map(e => ({
-        name: e.tags.name, lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon,
-        gf: /gluten_free/.test(e.tags.cuisine || '') ? 'only' : e.tags['diet:gluten_free'],
-        amenity: e.tags.amenity || e.tags.shop || '', web: e.tags.website || e.tags['contact:website'] || '',
-        phone: e.tags.phone || e.tags['contact:phone'] || '', hours: e.tags.opening_hours || '',
-        street: [e.tags['addr:street'], e.tags['addr:housenumber']].filter(Boolean).join(' '),
-      })).filter(e => e.lat && e.lng) };
-    } catch { /* siguiente intento */ } finally { clearTimeout(t); }
-  }
-  return { ok: false, list: [] };
+  const els = await overpass(`[out:json][timeout:25];(nwr["diet:gluten_free"~"^(yes|only|limited)$"](around:${r},${center.lat},${center.lng});nwr["cuisine"~"gluten_free"](around:${r},${center.lat},${center.lng}););out center tags 200;`);
+  if (!els) return { ok: false, list: [] };
+  return { ok: true, list: els.filter(e => e.tags?.name).map(e => ({
+    name: e.tags.name, lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon,
+    gf: /gluten_free/.test(e.tags.cuisine || '') ? 'only' : e.tags['diet:gluten_free'],
+    amenity: e.tags.amenity || e.tags.shop || '', web: e.tags.website || e.tags['contact:website'] || '',
+    phone: e.tags.phone || e.tags['contact:phone'] || '', hours: e.tags.opening_hours || '',
+    street: [e.tags['addr:street'], e.tags['addr:housenumber']].filter(Boolean).join(' '),
+  })).filter(e => e.lat && e.lng) };
 }
 
 const AMENITY_ES = { restaurant: 'Restaurante', cafe: 'Cafetería', bakery: 'Panadería', fast_food: 'Comida rápida', pastry: 'Pastelería', bar: 'Bar', pub: 'Pub', ice_cream: 'Heladería', confectionery: 'Confitería', supermarket: 'Supermercado' };
