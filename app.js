@@ -8,7 +8,8 @@
 /* ================== Configuración ================== */
 const LS_CFG = 'sgc_cfg_v1';
 const LS_CACHE = 'sgc_cache_v1_';          // formato antiguo (se borra al limpiar)
-const LS_ZONES = 'sgc_zones_v2';           // zonas ya buscadas
+const LS_ZONES = 'sgc_zones_v3';           // zonas ya buscadas (v3: guarda también las posiciones en Google)
+const LS_ZONES_OLD = ['sgc_zones_v2'];     // formatos anteriores: se borran al arrancar
 const LS_GEO = 'sgc_geo_v1';               // direcciones ya convertidas en coordenadas
 const CACHE_MS = 7 * 24 * 60 * 60 * 1000;  // 7 días: los sitios no cambian tan rápido; el horario se recalcula siempre
 const MAX_ZONES = 8;                       // zonas guardadas como máximo (el almacenamiento del navegador es limitado)
@@ -25,31 +26,42 @@ const QUERIES = [                          // 10 búsquedas por zona para no dej
   'cafetería sin gluten',
   'tapas sin gluten',
 ];
+const GENERAL_QUERIES = 4;                 // las 4 primeras son generales; el resto, por tipo de local
+// Búsquedas "señal": solo piden el identificador de cada sitio. Google no las cobra
+// (Text Search Essentials IDs Only es gratis e ilimitado) y no cuentan para el tope.
+// Devuelven muy pocos sitios, casi todos 100 % sin gluten aunque su nombre no lo diga.
+const SIGNALS = ['100% sin gluten', 'restaurante 100% sin gluten', 'todo sin gluten', 'exclusivamente sin gluten'];
 // Tope mensual de consultas de búsqueda (Google da 1.000 gratis al mes de este tipo)
 const LS_USAGE = 'sgc_usage_v1';
 const MONTHLY_LIMIT = 900;
 const FIELDS = ['id','displayName','formattedAddress','location','rating','userRatingCount',
   'googleMapsURI','websiteURI','nationalPhoneNumber','regularOpeningHours',
-  'utcOffsetMinutes','primaryTypeDisplayName','priceLevel','businessStatus'];
+  'utcOffsetMinutes','primaryTypeDisplayName','priceLevel','businessStatus','types'];
 // 'reviews' y 'photos' no se piden: con facturación europea llegan vacíos y encarecen cada consulta
 // (Google cobra la tarifa "Atmosphere"). Las fotos y reseñas se ven en la ficha con Places UI Kit.
-const OVERPASS = 'https://overpass-api.de/api/interpreter';
+// Servidores públicos de OpenStreetMap: si el principal está saturado se prueba el otro
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OSM_WAIT_MS = 5000;                  // lo que se espera a OSM antes de enseñar ya lo de Google
+// Tipos de Google que son sitios donde comer o comprar comida (fuera quedan asociaciones, oficinas…)
+const FOOD_TYPES = /(^|,)(food|restaurant|cafe|bar|pub|bakery|meal_takeaway|meal_delivery|store|food_store|night_club|[a-z_]+_restaurant)(,|$)/;
 
 const state = {
   cfg: {}, pos: null, posLabel: '', radius: 5000,
   places: [], filters: { dedicated: false, open: false, reliable: false },
   sort: 'score', view: 'list', lib: null,
   map: null, markers: [], meMarker: null, dMap: null, dMarker: null, busy: false,
+  seq: 0, osmPending: false, osmFailed: false,
 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ls = {
   get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
-  clearCache(){ try { Object.keys(localStorage).filter(k => k.startsWith(LS_CACHE) || k === LS_ZONES || k === LS_GEO).forEach(k => localStorage.removeItem(k)); } catch {} },
+  clearCache(){ try { Object.keys(localStorage).filter(k => k.startsWith(LS_CACHE) || k === LS_ZONES || LS_ZONES_OLD.includes(k) || k === LS_GEO).forEach(k => localStorage.removeItem(k)); } catch {} },
   // Igual que set, pero dice si se pudo guardar (falla si el almacenamiento está lleno)
   trySet(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
 };
@@ -75,12 +87,24 @@ function findZone(pos, R) {
   }
   return best;
 }
-function saveZone(pos, R, places) {
+// osmOk = false: OpenStreetMap no respondió; se reintenta (gratis) la próxima vez que se abra la zona
+function saveZone(pos, R, places, osmOk) {
   const now = Date.now();
   let zones = (ls.get(LS_ZONES) || []).filter(z => now - z.t < CACHE_MS && !(haversine(z, pos) < 100 && z.r <= R));
-  zones.unshift({ lat: pos.lat, lng: pos.lng, r: R, t: now, places });
+  zones.unshift({ lat: pos.lat, lng: pos.lng, r: R, t: now, osmOk, places });
   zones = zones.slice(0, MAX_ZONES);
   while (zones.length && !ls.trySet(LS_ZONES, zones)) zones.pop();   // si no cabe, se descartan las más antiguas
+  return now;
+}
+// Añade a una zona guardada los datos de OpenStreetMap que llegaron tarde
+function patchZoneOsm(t, osm) {
+  const zones = ls.get(LS_ZONES) || [];
+  const z = zones.find(x => x.t === t);
+  if (!z) return null;
+  z.places = mergeOsm(z.places, osm.list);
+  z.osmOk = osm.ok;
+  ls.trySet(LS_ZONES, zones);
+  return z;
 }
 const zoneCount = () => (ls.get(LS_ZONES) || []).filter(z => Date.now() - z.t < CACHE_MS).length;
 const ago = t => {
@@ -130,24 +154,42 @@ function analyzeReview(r) {
   return { pos, neg, score: s };
 }
 
+// Peso de una aparición según el puesto en que sale (0 = primero): 1.º vale 1; 5.º, 0,5; 13.º, 0,24
+const rankW = r => 1 / (1 + r / 4);
+
 function scorePlace(p) {
   const reasons = [];
-  let trust = 12;                                   // aparece en búsquedas de celiaquía
-  if (p.hits) reasons.push(['neu', `Aparece en ${p.hits} búsqueda${p.hits === 1 ? '' : 's'} específica${p.hits === 1 ? '' : 's'} de Google Maps para celíacos`]);
-  else reasons.push(['neu', 'Solo aparece en OpenStreetMap: Google no lo ha devuelto en las búsquedas para celíacos']);
-  if (p.hits > 1) trust += (p.hits - 1) * 6;
-  if (!p.hits) trust = 4;
+  const rk = p.rk || [];                            // [búsqueda, puesto] de cada vez que Google lo devolvió
+  const sg = p.sg || [];                            // puesto en cada búsqueda señal (null si no sale)
+
+  // 1) Búsquedas para celíacos: cuenta en cuántas sale y, sobre todo, lo arriba que sale.
+  //    Las generales pesan más que las de tipo de local ("pizzería sin gluten" devuelve
+  //    pizzerías normales al final de la lista). Rendimientos decrecientes: hasta 55 puntos.
+  const ev = rk.reduce((s, [q, r]) => s + (q < GENERAL_QUERIES ? 1 : 0.7) * rankW(r), 0);
+  let trust = p.hits ? 8 + 55 * (1 - Math.exp(-ev / 2.2)) : 4;
+  if (p.hits) {
+    const top = rk.filter(([, r]) => r < 3).length;
+    reasons.push(['neu', `Aparece en ${p.hits} de las ${QUERIES.length} búsquedas para celíacos de Google Maps` +
+      (top ? `, entre los 3 primeros en ${top}` : '')]);
+  } else reasons.push(['neu', 'Solo aparece en OpenStreetMap: Google no lo ha devuelto en las búsquedas para celíacos']);
+
+  // 2) Búsquedas señal (gratis): "100% sin gluten" devuelve casi solo locales donde todo es sin gluten
+  const at = (i, n) => sg[i] != null && sg[i] < n;
+  const sig = (sg[0] != null ? 2 : 0) + (at(1, 5) ? 2 : at(1, 8) ? 1 : 0) + (at(2, 8) ? 1 : 0) + (at(3, 8) ? 1 : 0);
+  trust += Math.min(30, sig * 8);
+  const sigQ = SIGNALS.filter((_, i) => i === 0 ? sg[0] != null : at(i, 8));
+  const sigAt = reasons.length;                     // su explicación va aquí, tras saber si es "probablemente 100 %"
 
   const n = norm(p.name);
   // El nombre solo garantiza "100%" si lo dice expresamente; si solo menciona el gluten, es "especializado"
   p.dedicated = /100 ?% ?(sin gluten|gluten.?free)|(totalmente|exclusivamente) sin gluten/.test(n);
-  p.specialized = !p.dedicated && /sin gluten|gluten.?free|celiac|sense gluten|singluten|glutenfree/.test(n) && !/con y sin|tambien/.test(n);
+  p.specialized = !p.dedicated && /sin gluten|gluten.?free|celiac|sense gluten|singluten|glutenfree|senza glutine|sin tacc|sans gluten/.test(n) && !/con y sin|tambien/.test(n);
 
-  if (p.osm === 'only') { trust += 38; p.dedicated = true; reasons.push(['pos', 'OpenStreetMap lo marca como 100% sin gluten']); }
-  else if (p.osm === 'yes') { trust += 22; reasons.push(['pos', 'OpenStreetMap indica que tiene opciones sin gluten']); }
-  else if (p.osm === 'limited') { trust += 8; reasons.push(['neu', 'OpenStreetMap indica opciones sin gluten limitadas']); }
+  if (p.osm === 'only') { trust += 35; p.dedicated = true; reasons.push(['pos', 'OpenStreetMap lo marca como 100% sin gluten']); }
+  else if (p.osm === 'yes') { trust += 18; reasons.push(['pos', 'OpenStreetMap indica que tiene opciones sin gluten']); }
+  else if (p.osm === 'limited') { trust += 6; reasons.push(['neu', 'OpenStreetMap indica opciones sin gluten limitadas']); }
   if (p.dedicated && p.osm !== 'only') { trust += 30; reasons.push(['pos', 'Su nombre indica que todo es sin gluten']); }
-  else if (p.specialized) { trust += 22; reasons.push(['pos', 'Su nombre indica que está especializado en sin gluten']); }
+  else if (p.specialized) { trust += 20; reasons.push(['pos', 'Su nombre indica que está especializado en sin gluten']); }
 
   let rs = 0, mentions = 0; const posC = {}, negC = {};
   for (const r of p.reviews) {
@@ -167,6 +209,10 @@ function scorePlace(p) {
     reasons.push(['neu', 'Google no permite analizar sus reseñas en Europa: puedes leerlas en la ficha']);
   }
   if (posC['100% sin gluten']) p.dedicated = true;
+  // Sin confirmación expresa (nombre, OSM o reseñas), las búsquedas señal solo permiten decir "probablemente"
+  p.likely = !p.dedicated && sig >= 2;
+  if (sigQ.length) reasons.splice(sigAt, 0, ['pos', (p.likely ? 'Probablemente todo es sin gluten: ' : '') +
+    `Google lo devuelve al buscar ${sigQ.map(q => `«${q}»`).join(', ').replace(/, ([^,]*)$/, ' y $1')}`]);
   Object.entries(posC).forEach(([l, c]) => reasons.push(['pos', `${l} (${c} reseña${c > 1 ? 's' : ''})`]));
   Object.entries(negC).forEach(([l, c]) => reasons.push(['neg', `${l} (${c} reseña${c > 1 ? 's' : ''})`]));
   p.posTags = Object.keys(posC); p.negTags = Object.keys(negC);
@@ -252,22 +298,27 @@ async function googleSearch(center, radius) {
   const { Place } = state.lib;
   const bias = { center, radius: Math.min(radius, 50000) };
   addUsage(QUERIES.length);
-  const runs = await Promise.allSettled(QUERIES.map(q => textSearch({
-    textQuery: q, fields: FIELDS, locationBias: bias, maxResultCount: 20, language: 'es',
-  })));
-  const byId = new Map(); let ok = 0, lastErr = null;
-  for (const r of runs) {
-    if (r.status !== 'fulfilled') { lastErr = r.reason; continue; }
+  const ask = (q, fields) => textSearch({ textQuery: q, fields, locationBias: bias, maxResultCount: 20, language: 'es' });
+  // Las búsquedas señal piden solo el id (gratis); si fallan no pasa nada
+  const [runs, sigRuns] = await Promise.all([
+    Promise.allSettled(QUERIES.map(q => ask(q, FIELDS))),
+    Promise.allSettled(SIGNALS.map(q => ask(q, ['id'])))]);
+  const byId = new Map(), skip = new Set(); let ok = 0, lastErr = null;
+  runs.forEach((r, qi) => {
+    if (r.status !== 'fulfilled') { lastErr = r.reason; return; }
     ok++;
-    for (const pl of r.value.places || []) {
-      if (byId.has(pl.id)) { byId.get(pl.id).hits++; continue; }
-      if (pl.businessStatus && String(pl.businessStatus).includes('CLOSED')) continue;
-      byId.set(pl.id, { pl, hits: 1 });
-    }
-  }
+    (r.value.places || []).forEach((pl, pos) => {
+      if (skip.has(pl.id)) return;
+      if (byId.has(pl.id)) { byId.get(pl.id).rk.push([qi, pos]); return; }
+      const types = (pl.types || []).join(',');
+      if ((pl.businessStatus && String(pl.businessStatus).includes('CLOSED')) || (types && !FOOD_TYPES.test(types))) { skip.add(pl.id); return; }
+      byId.set(pl.id, { pl, rk: [[qi, pos]] });
+    });
+  });
   if (!ok) { addUsage(-QUERIES.length); throw lastErr || new Error('Sin respuesta de Google'); }   // si todo falló, no cuenta
+  const sigPos = sigRuns.map(r => r.status === 'fulfilled' ? new Map((r.value.places || []).map((pl, i) => [pl.id, i])) : new Map());
   const out = [];
-  for (const { pl, hits } of byId.values()) {
+  for (const { pl, rk } of byId.values()) {
     let openNow = null;
     try { openNow = isOpenNow(pl.regularOpeningHours, pl.utcOffsetMinutes); } catch {}
     let photo = '', photoAttr = '';
@@ -291,28 +342,37 @@ async function googleSearch(center, radius) {
         author: rv.authorAttribution?.displayName || 'Usuario de Google',
         authorUri: rv.authorAttribution?.uri || '', when: rv.relativePublishTimeDescription || '',
       })).filter(rv => rv.text),
-      hits, osm: null, src: ['Google Maps'],
+      hits: rk.length, rk, sg: sigPos.map(m => m.has(pl.id) ? m.get(pl.id) : null), osm: null, src: ['Google Maps'],
     });
   }
   return out;
 }
 
+// Devuelve { ok, list }. Los servidores públicos de Overpass a veces tardan más de medio minuto
+// o rechazan peticiones cuando están saturados: se prueba el principal, luego el alternativo
+// y, tras una pausa, otra vez el principal. Corre en segundo plano, sin frenar la lista.
 async function osmSearch(center, radius) {
   const r = Math.min(radius, 25000);
-  const q = `[out:json][timeout:20];(nwr["diet:gluten_free"~"^(yes|only|limited)$"](around:${r},${center.lat},${center.lng});nwr["cuisine"~"gluten_free"](around:${r},${center.lat},${center.lng}););out center tags 200;`;
-  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 22000);
-  try {
-    const res = await fetch(OVERPASS, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrl.signal });
-    if (!res.ok) return [];
-    const js = await res.json();
-    return (js.elements || []).filter(e => e.tags?.name).map(e => ({
-      name: e.tags.name, lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon,
-      gf: /gluten_free/.test(e.tags.cuisine || '') ? 'only' : e.tags['diet:gluten_free'],
-      amenity: e.tags.amenity || e.tags.shop || '', web: e.tags.website || e.tags['contact:website'] || '',
-      phone: e.tags.phone || e.tags['contact:phone'] || '', hours: e.tags.opening_hours || '',
-      street: [e.tags['addr:street'], e.tags['addr:housenumber']].filter(Boolean).join(' '),
-    })).filter(e => e.lat && e.lng);
-  } catch { return []; } finally { clearTimeout(t); }
+  const q = `[out:json][timeout:25];(nwr["diet:gluten_free"~"^(yes|only|limited)$"](around:${r},${center.lat},${center.lng});nwr["cuisine"~"gluten_free"](around:${r},${center.lat},${center.lng}););out center tags 200;`;
+  const tries = [[OVERPASS[0], 30000, 0], [OVERPASS[1], 20000, 1000], [OVERPASS[0], 30000, 4000]];
+  for (const [url, ms, pause] of tries) {
+    if (pause) await sleep(pause);
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrl.signal });
+      if (!res.ok) continue;
+      const js = await res.json();                                         // si devuelve una página de error, falla aquí
+      if (!Array.isArray(js.elements) || /error/i.test(js.remark || '')) continue;
+      return { ok: true, list: js.elements.filter(e => e.tags?.name).map(e => ({
+        name: e.tags.name, lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon,
+        gf: /gluten_free/.test(e.tags.cuisine || '') ? 'only' : e.tags['diet:gluten_free'],
+        amenity: e.tags.amenity || e.tags.shop || '', web: e.tags.website || e.tags['contact:website'] || '',
+        phone: e.tags.phone || e.tags['contact:phone'] || '', hours: e.tags.opening_hours || '',
+        street: [e.tags['addr:street'], e.tags['addr:housenumber']].filter(Boolean).join(' '),
+      })).filter(e => e.lat && e.lng) };
+    } catch { /* siguiente intento */ } finally { clearTimeout(t); }
+  }
+  return { ok: false, list: [] };
 }
 
 const AMENITY_ES = { restaurant: 'Restaurante', cafe: 'Cafetería', bakery: 'Panadería', fast_food: 'Comida rápida', pastry: 'Pastelería', bar: 'Bar', pub: 'Pub', ice_cream: 'Heladería', confectionery: 'Confitería', supermarket: 'Supermercado' };
@@ -336,7 +396,7 @@ function mergeOsm(google, osm) {
         gid: '', name: o.name, address: o.street, lat: o.lat, lng: o.lng, rating: 0, count: 0,
         mapsUrl: '', web: o.web, phone: o.phone, type: AMENITY_ES[o.amenity] || 'Local', price: '',
         hours: o.hours ? [o.hours] : [], openNow: null, photo: '', photoAttr: '', reviews: [],
-        hits: 0, osm: o.gf, src: ['OpenStreetMap'],
+        hits: 0, rk: [], sg: [], osm: o.gf, src: ['OpenStreetMap'],
       });
     }
   }
@@ -348,39 +408,49 @@ async function search() {
   if (!state.pos || !state.lib) return;
   if (state.busy) { state.pending = true; return; }
   state.busy = true;
-  const { lat, lng } = state.pos, R = state.radius;
+  const seq = ++state.seq;                  // para no mezclar resultados que llegan tarde con otra búsqueda
+  const pos = { ...state.pos }, { lat, lng } = pos, R = state.radius;
   const force = state.forceRefresh; state.forceRefresh = false;
-  const zone = force ? null : findZone(state.pos, R);
+  const zone = force ? null : findZone(pos, R);
   if (!zone) showLoading();            // con una zona guardada el resultado es inmediato: sin esqueleto que parpadee
-  state.googleError = null;
+  Object.assign(state, { googleError: null, osmPending: false, osmFailed: false, limitHit: false, cachedAt: zone ? zone.t : null });
   try {
-    let places;
-    state.cachedAt = zone ? zone.t : null;
-    state.limitHit = false;
-    if (zone) places = zone.places;
-    else {
-      if (usageLeft() < QUERIES.length) {
-        // Tope alcanzado: no se llama a Google, solo OpenStreetMap (gratis)
-        state.limitHit = true;
-        places = mergeOsm([], await osmSearch({ lat, lng }, R));
+    let places, osmLater = null, zoneT = null;
+    if (zone) {
+      places = zone.places;
+      // Si OpenStreetMap no respondió cuando se guardó la zona, se vuelve a intentar (es gratis)
+      if (zone.osmOk === false) { osmLater = osmSearch(zone, zone.r); zoneT = zone.t; }
+    } else if (usageLeft() < QUERIES.length) {
+      // Tope alcanzado: no se llama a Google, solo OpenStreetMap (gratis)
+      state.limitHit = true;
+      const o = await osmSearch({ lat, lng }, R);
+      state.osmFailed = !o.ok;
+      places = mergeOsm([], o.list);
+    } else {
+      const osmP = osmSearch({ lat, lng }, R);
+      const g = await googleSearch({ lat, lng }, R).catch(err => { state.googleError = err; return null; });
+      if (!g) {
+        const o = await osmP;
+        if (!o.list.length) throw state.googleError;          // sin nada que enseñar: error
+        places = mergeOsm([], o.list);
       } else {
-        const [g, o] = await Promise.all([
-          googleSearch({ lat, lng }, R).catch(err => { state.googleError = err; return null; }),
-          osmSearch({ lat, lng }, R)]);
-        if (!g && !o.length) throw state.googleError;          // sin nada que enseñar: error
-        places = mergeOsm(g || [], o);
-        if (g) saveZone(state.pos, R, places);                  // solo se guarda una búsqueda completa
+        // Se espera un poco a OSM; si tarda, se enseña ya lo de Google y OSM se añade cuando llegue
+        const o = await Promise.race([osmP, sleep(OSM_WAIT_MS).then(() => null)]);
+        places = mergeOsm(g, o ? o.list : []);
+        zoneT = saveZone(pos, R, places, !!o?.ok);            // solo se guarda una búsqueda con Google
+        if (!o) osmLater = osmP;
+        else state.osmFailed = !o.ok;
       }
     }
-    places = places.map(p => ({ ...p, reviews: p.reviews.map(r => ({ ...r })) }));
-    for (const p of places) {
-      p.dist = haversine(state.pos, p);
-      if (p.periods?.length) p.openNow = isOpenNow({ periods: p.periods }, p.utc);   // recalcula si viene de caché
-    }
-    places = places.filter(p => p.dist <= R * 1.05);
-    places.forEach(scorePlace);
-    state.places = places;
-    render();
+    state.osmPending = !!osmLater;
+    show(places);
+    if (osmLater) osmLater.then(o => {
+      if (o.ok) patchZoneOsm(zoneT, o);
+      if (state.seq !== seq) return;                        // ya se está viendo otra búsqueda
+      state.osmPending = false; state.osmFailed = !o.ok;
+      if (o.list.length) show(mergeOsm(places, o.list), { fit: false });
+      else render({ fit: false });
+    });
   } catch (e) {
     console.error(e);
     const msg = String(e?.message || e);
@@ -391,6 +461,20 @@ async function search() {
     state.busy = false;
     if (state.pending) { state.pending = false; search(); }
   }
+}
+
+// Calcula distancias, horario y puntuación de una lista de sitios y la pinta
+function show(list, opts) {
+  let places = list.map(p => ({ ...p, reviews: (p.reviews || []).map(r => ({ ...r })) }));
+  for (const p of places) {
+    p.dist = haversine(state.pos, p);
+    if (p.periods?.length) p.openNow = isOpenNow({ periods: p.periods }, p.utc);   // recalcula si viene de caché
+  }
+  places = places.filter(p => p.dist <= state.radius * 1.05);
+  places.forEach(scorePlace);
+  state.places = places;
+  refreshFavs(places);
+  render(opts);
 }
 
 // Fuerza una búsqueda nueva de la zona actual (gasta consultas), avisando antes
@@ -426,7 +510,7 @@ function showLoading() {
 function visiblePlaces() {
   const f = state.filters;
   let arr = state.places.filter(p =>
-    (!f.dedicated || p.dedicated || p.specialized) && (!f.open || p.openNow === true) && (!f.reliable || p.trust >= 50));
+    (!f.dedicated || p.dedicated || p.likely || p.specialized) && (!f.open || p.openNow === true) && (!f.reliable || p.trust >= 50));
   const by = {
     score: (a, b) => b.score - a.score || a.dist - b.dist,
     trust: (a, b) => b.trust - a.trust || b.score - a.score,
@@ -449,6 +533,7 @@ const ICON = {
 function tagsHtml(p, max = 4) {
   const t = [];
   if (p.dedicated) t.push('<span class="tag gold">100% sin gluten</span>');
+  else if (p.likely) t.push('<span class="tag gold">Probablemente 100% sin gluten</span>');
   else if (p.specialized) t.push('<span class="tag gold">Especializado sin gluten</span>');
   if (p.osm && p.osm !== 'only') t.push('<span class="tag">Verificado en OSM</span>');
   if (p.mentions) t.push(`<span class="tag">${p.mentions} reseña${p.mentions > 1 ? 's' : ''} celíaca${p.mentions > 1 ? 's' : ''}</span>`);
@@ -471,6 +556,15 @@ function toggleFav(p) {
   ls.set(LS_FAVS, favs);
   updateFavTab();
   return !!favs[k];
+}
+// Al volver a encontrar un favorito, se guarda su versión nueva (puntuación, horario…) para verla al día
+function refreshFavs(places) {
+  let changed = false;
+  for (const p of places) {
+    const k = favKey(p);
+    if (favs[k]) { favs[k].p = JSON.parse(JSON.stringify(p)); changed = true; }
+  }
+  if (changed) ls.set(LS_FAVS, favs);
 }
 // Usa la versión recién buscada del local si está en los resultados; si no, la copia guardada
 function favPlace(k) {
@@ -534,6 +628,8 @@ function render(opts = {}) {
     : '';
   if (state.limitHit) $('#status').textContent = `Has llegado al límite gratuito de este mes (${MONTHLY_LIMIT} consultas a Google). Hasta el día 1 solo se muestran sitios de OpenStreetMap. ` + $('#status').textContent;
   if (state.googleError) $('#status').textContent = 'Google no ha respondido, así que solo ves sitios de OpenStreetMap. Vuelve a intentarlo en un rato pulsando la diana o cambiando el radio. ' + $('#status').textContent;
+  if (state.osmPending && total) $('#status').textContent += ' · Consultando también OpenStreetMap…';
+  else if (state.osmFailed) $('#status').textContent += `${total ? ' · ' : ''}OpenStreetMap no responde ahora; se volverá a intentar la próxima vez.`;
   if (total && state.cachedAt) {
     const more = document.createElement('span');
     more.className = 'cache-info';
@@ -989,6 +1085,7 @@ function init() {
     state.radius = saved.radius;
     document.querySelectorAll('#radiusChips .chip').forEach(c => c.classList.toggle('on', +c.dataset.r === saved.radius));
   }
+  LS_ZONES_OLD.forEach(k => { try { localStorage.removeItem(k); } catch {} });   // zonas con el formato anterior
   bind();
   bindInstall();
   updateFavTab();
